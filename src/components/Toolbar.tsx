@@ -291,7 +291,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       {showSelectHintBar && (
         <div className="toolbar-sub toolbar-sub-hint">
           <span className="select-hint-text">
-            點選物件可移動、縮放、旋轉或調整方向；長按實心色塊 2 秒可移除遮罩
+            點選物件可移動、縮放、旋轉或調整方向；長按實心色塊 1 秒可移除遮罩
           </span>
           {fileName && <span className="file-badge" title={fileName}>{fileName}</span>}
         </div>

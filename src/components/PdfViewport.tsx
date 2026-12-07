@@ -74,8 +74,8 @@ function makeId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-const LONG_PRESS_DURATION_MS = 2000;
-const LONG_PRESS_SHOW_RING_MS = 220;
+const LONG_PRESS_DURATION_MS = 1000;
+const LONG_PRESS_SHOW_RING_MS = 160;
 const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
 const SELECT_DRAG_THRESHOLD_PX = 3;
 
