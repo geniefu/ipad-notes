@@ -584,6 +584,7 @@ export default function App() {
         pageNumber={pageNumber}
         numPages={numPages}
         annotations={currentPageAnnotations}
+        allAnnotations={annotations}
         tool={tool}
         color={activeColor}
         strokeWidth={activeStrokeWidth}

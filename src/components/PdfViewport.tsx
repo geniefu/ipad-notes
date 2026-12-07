@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { ChevronLeft, ChevronRight, RotateCcw, Upload } from 'lucide-react';
+import { ChevronLeft, ChevronRight, LayoutGrid, RotateCcw, Upload } from 'lucide-react';
 import type {
   AnnotationItem,
+  DocumentAnnotations,
   LaserPoint,
   LineAnnotation,
   NormalizedPoint,
@@ -13,6 +14,7 @@ import type {
   ToolType,
   ViewportTransform,
 } from '../types/annotation';
+import { PageThumbnailsModal } from './PageThumbnailsModal';
 import {
   LASER_TTL_MS,
   drawAllAnnotations,
@@ -47,6 +49,7 @@ interface PdfViewportProps {
   pageNumber: number;
   numPages: number;
   annotations: AnnotationItem[];
+  allAnnotations: DocumentAnnotations;
   tool: ToolType;
   color: string;
   strokeWidth: number;
@@ -98,6 +101,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   pageNumber,
   numPages,
   annotations,
+  allAnnotations,
   tool,
   color,
   strokeWidth,
@@ -130,8 +134,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   const [settledScale, setSettledScale] = useState<number>(1);
   const [hiddenErasedIds, setHiddenErasedIds] = useState<Set<string>>(() => new Set());
   const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
-  const [isEditingPage, setIsEditingPage] = useState<boolean>(false);
-  const [pageInputValue, setPageInputValue] = useState<string>('');
+  const [showThumbnails, setShowThumbnails] = useState<boolean>(false);
 
   const { viewportRef, applyViewportDirect, commitViewportNow } = useViewportGestures({
     pdfDoc,
@@ -159,6 +162,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
 
   const drawStateRef = useRef<{
     pointerId: number;
+    pointerType: string;
     mode: 'stroke' | 'shape' | 'eraser' | 'laser' | 'zoom-box';
     draftItem: AnnotationItem | null;
     renderedPointCount: number;
@@ -287,10 +291,10 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     return () => window.clearTimeout(timer);
   }, [viewport.scale]);
 
-  // Reset inline page-jump edit when page changes
+  // Close thumbnails modal when document changes
   useEffect(() => {
-    setIsEditingPage(false);
-  }, [pageNumber, pdfDoc]);
+    setShowThumbnails(false);
+  }, [pdfDoc]);
 
   // Re-render committed annotations canvas (excluding items currently hidden mid-erase)
   useEffect(() => {
@@ -566,7 +570,27 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     if (!container) return;
 
     e.preventDefault();
-    (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+    } catch {
+      // iPadOS Safari may reject pointer capture on transient palm/system touches
+    }
+
+    // Apple Pencil always has highest priority: clear stale palm/touch gestures
+    if (e.pointerType === 'pen') {
+      activeTouchesRef.current.clear();
+      pinchStateRef.current = null;
+      panStateRef.current = null;
+    }
+
+    // While actively writing with Apple Pencil, completely ignore resting palm touches
+    if (
+      e.pointerType === 'touch' &&
+      (drawStateRef.current?.pointerType === 'pen' ||
+        transformStateRef.current !== null)
+    ) {
+      return;
+    }
 
     // Track touch pointers for pinch-to-zoom
     if (e.pointerType === 'touch') {
@@ -700,7 +724,6 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         startAngle,
         hasChanged: false,
       };
-      setDraggingItemId(targetItem.id);
       renderLiveOverlay();
       return;
     }
@@ -708,6 +731,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     if (tool === 'laser') {
       drawStateRef.current = {
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         mode: 'laser',
         draftItem: null,
         renderedPointCount: 0,
@@ -724,6 +748,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     if (tool === 'zoom-box') {
       drawStateRef.current = {
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         mode: 'zoom-box',
         draftItem: null,
         renderedPointCount: 0,
@@ -743,6 +768,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       const erasedSet = new Set(hitIds);
       drawStateRef.current = {
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         mode: 'eraser',
         draftItem: null,
         renderedPointCount: 0,
@@ -770,6 +796,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       };
       drawStateRef.current = {
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         mode: 'stroke',
         draftItem: draft,
         renderedPointCount: 0,
@@ -805,6 +832,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       };
       drawStateRef.current = {
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         mode: 'shape',
         draftItem: draft,
         renderedPointCount: 0,
@@ -829,6 +857,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       };
       drawStateRef.current = {
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         mode: 'shape',
         draftItem: draft,
         renderedPointCount: 0,
@@ -944,8 +973,11 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         );
       }
 
+      if (!ts.hasChanged) {
+        setDraggingItemId(ts.itemId);
+      }
       ts.hasChanged = true;
-      scheduleLiveOverlayRender();
+      renderLiveOverlay();
       return;
     }
 
@@ -998,10 +1030,11 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
 
     if (ds.mode === 'stroke' && ds.draftItem && (ds.draftItem.kind === 'pen' || ds.draftItem.kind === 'highlighter')) {
       const prevLen = ds.draftItem.points.length;
+      const minStep = 0.0004 / Math.max(1, viewportRef.current.scale);
       for (const ev of events) {
         const pt = screenToNormalized(ev.clientX, ev.clientY, pageRect, ev.pressure);
         const last = ds.draftItem.points[ds.draftItem.points.length - 1];
-        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.0012) {
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > minStep) {
           ds.draftItem.points.push(pt);
         }
       }
@@ -1063,12 +1096,29 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
 
     const ts = transformStateRef.current;
     if (ts && ts.pointerId === e.pointerId) {
-      if (ts.hasChanged) {
-        onUpdateAnnotation(ts.previewItem);
-      }
+      const committed = ts.hasChanged ? ts.previewItem : null;
       transformStateRef.current = null;
       setDraggingItemId(null);
-      renderLiveOverlay();
+      if (committed) {
+        // Keep the live overlay showing the committed position immediately until React re-renders
+        const canvas = ensureLiveCanvasSize();
+        const ctx = canvas?.getContext('2d');
+        if (canvas && ctx) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          drawAnnotation(ctx, committed, canvas.width, canvas.height);
+          drawSelectionOverlay(
+            ctx,
+            committed,
+            basePageSize,
+            viewportRef.current.scale,
+            canvas.width,
+            canvas.height
+          );
+        }
+        onUpdateAnnotation(committed);
+      } else {
+        renderLiveOverlay();
+      }
       return;
     }
 
@@ -1105,22 +1155,6 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       clearLiveCanvas();
     } else {
       renderLiveOverlay();
-    }
-  };
-
-  const openPageJump = () => {
-    setPageInputValue(String(pageNumber));
-    setIsEditingPage(true);
-  };
-
-  const commitPageJump = () => {
-    const parsed = parseInt(pageInputValue, 10);
-    setIsEditingPage(false);
-    if (!Number.isNaN(parsed)) {
-      const target = clamp(parsed, 1, numPages);
-      if (target !== pageNumber) {
-        onPageChange(target);
-      }
     }
   };
 
@@ -1214,41 +1248,18 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
             <ChevronLeft size={18} />
           </button>
 
-          {isEditingPage ? (
-            <form
-              className="page-jump-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                commitPageJump();
-              }}
-            >
-              <input
-                type="number"
-                inputMode="numeric"
-                min={1}
-                max={numPages}
-                className="page-jump-input"
-                value={pageInputValue}
-                onChange={(e) => setPageInputValue(e.target.value)}
-                onBlur={commitPageJump}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setIsEditingPage(false);
-                }}
-                autoFocus
-                aria-label="跳至頁碼"
-              />
-              <span className="page-total">/ {numPages}</span>
-            </form>
-          ) : (
-            <button
-              type="button"
-              className="page-indicator-btn"
-              onClick={openPageJump}
-              title="點擊輸入頁碼快速跳轉"
-            >
+          <button
+            type="button"
+            className="page-indicator-btn"
+            onClick={() => setShowThumbnails(true)}
+            title="檢視所有頁面縮圖並快速跳頁"
+            aria-label="開啟頁面縮圖總覽"
+          >
+            <LayoutGrid size={14} />
+            <span>
               {pageNumber} / {numPages}
-            </button>
-          )}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -1260,6 +1271,17 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
             <ChevronRight size={18} />
           </button>
         </div>
+      )}
+
+      {showThumbnails && (
+        <PageThumbnailsModal
+          pdfDoc={pdfDoc}
+          numPages={numPages}
+          currentPage={pageNumber}
+          allAnnotations={allAnnotations}
+          onSelectPage={onPageChange}
+          onClose={() => setShowThumbnails(false)}
+        />
       )}
     </div>
   );

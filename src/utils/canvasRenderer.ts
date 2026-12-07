@@ -6,7 +6,7 @@ import type {
   RectAnnotation,
   StrokeAnnotation,
 } from '../types/annotation';
-import { getSelectionBoxMetrics, getSelectionHandles } from './geometry';
+import { getSelectionBoxMetrics } from './geometry';
 
 export const LASER_TTL_MS = 1200;
 
@@ -281,8 +281,10 @@ export function drawSelectionOverlay(
   canvasWidth: number,
   canvasHeight: number
 ): void {
+  // Compute geometry directly in canvas pixel space so the selection box
+  // shares the exact same coordinate system as drawAnnotation (zero drift).
+  const canvasPageSize: PageSize = { width: canvasWidth, height: canvasHeight };
   const scaleX = canvasWidth / Math.max(1, basePageSize.width);
-  const scaleY = canvasHeight / Math.max(1, basePageSize.height);
   const uiUnit = scaleX / Math.max(0.5, viewportScale);
   const handleR = 6.5 * uiUnit;
   const strokeW = 1.6 * uiUnit;
@@ -290,39 +292,42 @@ export function drawSelectionOverlay(
   ctx.save();
 
   if (item.kind === 'line' || item.kind === 'arrow') {
-    const handles = getSelectionHandles(item, basePageSize, viewportScale);
-    const startH = handles.find((h) => h.kind === 'start');
-    const endH = handles.find((h) => h.kind === 'end');
-    if (startH && endH) {
-      ctx.beginPath();
-      ctx.moveTo(startH.x * scaleX, startH.y * scaleY);
-      ctx.lineTo(endH.x * scaleX, endH.y * scaleY);
-      ctx.strokeStyle = 'rgba(37, 99, 235, 0.55)';
-      ctx.lineWidth = strokeW;
-      ctx.setLineDash([5 * uiUnit, 4 * uiUnit]);
-      ctx.stroke();
-      ctx.setLineDash([]);
+    const x1 = item.start.x * canvasWidth;
+    const y1 = item.start.y * canvasHeight;
+    const x2 = item.end.x * canvasWidth;
+    const y2 = item.end.y * canvasHeight;
 
-      for (const h of [startH, endH]) {
-        ctx.beginPath();
-        ctx.arc(h.x * scaleX, h.y * scaleY, handleR * 1.15, 0, Math.PI * 2);
-        ctx.fillStyle = h.kind === 'end' ? '#2563eb' : '#ffffff';
-        ctx.fill();
-        ctx.strokeStyle = '#2563eb';
-        ctx.lineWidth = 2 * uiUnit;
-        ctx.stroke();
-      }
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.strokeStyle = 'rgba(37, 99, 235, 0.55)';
+    ctx.lineWidth = strokeW;
+    ctx.setLineDash([5 * uiUnit, 4 * uiUnit]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    for (const h of [
+      { kind: 'start', x: x1, y: y1 },
+      { kind: 'end', x: x2, y: y2 },
+    ]) {
+      ctx.beginPath();
+      ctx.arc(h.x, h.y, handleR * 1.15, 0, Math.PI * 2);
+      ctx.fillStyle = h.kind === 'end' ? '#2563eb' : '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = 2 * uiUnit;
+      ctx.stroke();
     }
     ctx.restore();
     return;
   }
 
   // Stroke or Rect: rotated bounding box + 4 corners + top rotate handle
-  const box = getSelectionBoxMetrics(item, basePageSize);
-  const cx = box.cx * scaleX;
-  const cy = box.cy * scaleY;
-  const bw = box.width * scaleX;
-  const bh = box.height * scaleY;
+  const box = getSelectionBoxMetrics(item, canvasPageSize);
+  const cx = box.cx;
+  const cy = box.cy;
+  const bw = box.width;
+  const bh = box.height;
   const rotateStem = 26 * uiUnit;
 
   ctx.save();
