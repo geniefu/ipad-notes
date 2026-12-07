@@ -1,0 +1,886 @@
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { ChevronLeft, ChevronRight, RotateCcw, Upload } from 'lucide-react';
+import type {
+  AnnotationItem,
+  LaserPoint,
+  LineAnnotation,
+  NormalizedPoint,
+  PageSize,
+  RectAnnotation,
+  RectFillMode,
+  StrokeAnnotation,
+  ToolType,
+  ViewportTransform,
+} from '../types/annotation';
+import {
+  LASER_TTL_MS,
+  drawAllAnnotations,
+  drawAnnotation,
+  drawEraserCursor,
+  drawLaserTrail,
+  drawStrokeSegment,
+} from '../utils/canvasRenderer';
+import {
+  MAX_ZOOM,
+  MIN_ZOOM,
+  clamp,
+  computeZoomToBox,
+  constrainToSquare,
+  hitTestAnnotation,
+  screenToNormalized,
+  zoomAroundFocalPoint,
+} from '../utils/geometry';
+import { MAX_CANVAS_DIM, usePdfPageRenderer } from '../hooks/usePdfPageRenderer';
+import { useViewportGestures } from '../hooks/useViewportGestures';
+
+interface PdfViewportProps {
+  pdfDoc: PDFDocumentProxy | null;
+  pageNumber: number;
+  numPages: number;
+  annotations: AnnotationItem[];
+  tool: ToolType;
+  color: string;
+  strokeWidth: number;
+  rectFillMode: RectFillMode;
+  lockSquare: boolean;
+  pencilOnly: boolean;
+  viewport: ViewportTransform;
+  onViewportChange: (next: ViewportTransform) => void;
+  onAddAnnotation: (item: AnnotationItem) => void;
+  onEraseAnnotations: (ids: string[]) => void;
+  onPageChange: (nextPage: number) => void;
+  onOpenFileClick: () => void;
+  onZoomBoxComplete: () => void;
+  onResetZoomRequestRef: React.MutableRefObject<(() => void) | null>;
+}
+
+function makeId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export const PdfViewport: React.FC<PdfViewportProps> = ({
+  pdfDoc,
+  pageNumber,
+  numPages,
+  annotations,
+  tool,
+  color,
+  strokeWidth,
+  rectFillMode,
+  lockSquare,
+  pencilOnly,
+  viewport,
+  onViewportChange,
+  onAddAnnotation,
+  onEraseAnnotations,
+  onPageChange,
+  onOpenFileClick,
+  onZoomBoxComplete,
+  onResetZoomRequestRef,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const pageWrapperRef = useRef<HTMLDivElement | null>(null);
+  const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const annoCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [containerSize, setContainerSize] = useState<PageSize>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 900,
+    height: typeof window !== 'undefined' ? Math.max(400, window.innerHeight - 100) : 700,
+  }));
+  const [settledScale, setSettledScale] = useState<number>(1);
+  const [hiddenErasedIds, setHiddenErasedIds] = useState<Set<string>>(() => new Set());
+  const [isEditingPage, setIsEditingPage] = useState<boolean>(false);
+  const [pageInputValue, setPageInputValue] = useState<string>('');
+
+  const { viewportRef, applyViewportDirect, commitViewportNow } = useViewportGestures({
+    pdfDoc,
+    viewport,
+    containerRef,
+    pageWrapperRef,
+    onViewportChange,
+  });
+
+  const activeTouchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStateRef = useRef<{
+    initialDist: number;
+    initialMidX: number;
+    initialMidY: number;
+    initialViewport: ViewportTransform;
+  } | null>(null);
+
+  const panStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startOffsetX: number;
+    startOffsetY: number;
+  } | null>(null);
+
+  const drawStateRef = useRef<{
+    pointerId: number;
+    mode: 'stroke' | 'shape' | 'eraser' | 'laser' | 'zoom-box';
+    draftItem: AnnotationItem | null;
+    renderedPointCount: number;
+    boxStart: NormalizedPoint | null;
+    boxEnd: NormalizedPoint | null;
+    eraserPos: NormalizedPoint | null;
+    erasedIds: Set<string>;
+  } | null>(null);
+
+  const laserPointsRef = useRef<LaserPoint[]>([]);
+  const laserRafRef = useRef<number | null>(null);
+  const liveOverlayRafRef = useRef<number | null>(null);
+
+  // Measure container size responsively whenever the viewport mounts (once pdfDoc is loaded)
+  const hasDocument = Boolean(pdfDoc);
+  useLayoutEffect(() => {
+    if (!hasDocument) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        setContainerSize((prev) =>
+          prev.width === el.clientWidth && prev.height === el.clientHeight
+            ? prev
+            : { width: el.clientWidth, height: el.clientHeight }
+        );
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasDocument]);
+
+  // Center page inside container at scale 1
+  const fitPageToContainer = useCallback(
+    (pageW: number, pageH: number, contW: number, contH: number) => {
+      const offsetX = Math.round((contW - pageW) / 2);
+      const offsetY = Math.round(Math.max(16, (contH - pageH) / 2));
+      applyViewportDirect({ scale: 1, offsetX, offsetY }, true);
+      setSettledScale(1);
+    },
+    [applyViewportDirect]
+  );
+
+  // Preserve user's zoomed focal region when collapsing toolbar or resizing viewport
+  const preserveViewportOnResize = useCallback(
+    (prevBase: PageSize, nextBase: PageSize, prevCont: PageSize, nextCont: PageSize) => {
+      const cur = viewportRef.current;
+      // If user is at default unzoomed fit, keep page cleanly centered
+      if (Math.abs(cur.scale - 1) < 0.02) {
+        fitPageToContainer(nextBase.width, nextBase.height, nextCont.width, nextCont.height);
+        return;
+      }
+
+      const prevVisualW = prevBase.width * cur.scale;
+      const prevVisualH = prevBase.height * cur.scale;
+      const centerNormX = (prevCont.width / 2 - cur.offsetX) / Math.max(1, prevVisualW);
+      const centerNormY = (prevCont.height / 2 - cur.offsetY) / Math.max(1, prevVisualH);
+
+      const nextScale = clamp(prevVisualW / Math.max(1, nextBase.width), MIN_ZOOM, MAX_ZOOM);
+      const nextOffsetX = nextCont.width / 2 - centerNormX * nextBase.width * nextScale;
+      const nextOffsetY = nextCont.height / 2 - centerNormY * nextBase.height * nextScale;
+
+      applyViewportDirect({ scale: nextScale, offsetX: nextOffsetX, offsetY: nextOffsetY }, true);
+    },
+    [viewportRef, fitPageToContainer, applyViewportDirect]
+  );
+
+  const basePageSize = usePdfPageRenderer({
+    pdfDoc,
+    pageNumber,
+    numPages,
+    containerSize,
+    settledScale,
+    pdfCanvasRef,
+    onFitPage: fitPageToContainer,
+    onContainerResizeWithPage: preserveViewportOnResize,
+  });
+
+  useEffect(() => {
+    onResetZoomRequestRef.current = () => {
+      fitPageToContainer(
+        basePageSize.width,
+        basePageSize.height,
+        containerSize.width,
+        containerSize.height
+      );
+    };
+  }, [basePageSize, containerSize, fitPageToContainer, onResetZoomRequestRef]);
+
+  // Debounce high-res re-render after zooming stops
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSettledScale(viewport.scale);
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [viewport.scale]);
+
+  // Reset inline page-jump edit when page changes
+  useEffect(() => {
+    setIsEditingPage(false);
+  }, [pageNumber, pdfDoc]);
+
+  // Re-render committed annotations canvas (excluding items currently hidden mid-erase)
+  useEffect(() => {
+    const canvas = annoCanvasRef.current;
+    if (!canvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const qualityMult = Math.min(2.2, Math.max(1, settledScale));
+    const pixelW = Math.min(MAX_CANVAS_DIM, Math.round(basePageSize.width * qualityMult * dpr));
+    const pixelH = Math.min(MAX_CANVAS_DIM, Math.round(basePageSize.height * qualityMult * dpr));
+
+    canvas.width = pixelW;
+    canvas.height = pixelH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const visibleItems =
+      hiddenErasedIds.size > 0
+        ? annotations.filter((item) => !hiddenErasedIds.has(item.id))
+        : annotations;
+    drawAllAnnotations(ctx, visibleItems, pixelW, pixelH);
+  }, [annotations, basePageSize, settledScale, hiddenErasedIds]);
+
+  // Match live overlay canvas resolution to settledScale so zoomed-in writing stays razor sharp
+  const ensureLiveCanvasSize = useCallback(() => {
+    const canvas = liveCanvasRef.current;
+    if (!canvas) return null;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.2);
+    const qualityMult = Math.min(2.2, Math.max(1, settledScale));
+    const targetW = Math.min(MAX_CANVAS_DIM, Math.round(basePageSize.width * qualityMult * dpr));
+    const targetH = Math.min(MAX_CANVAS_DIM, Math.round(basePageSize.height * qualityMult * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    return canvas;
+  }, [basePageSize, settledScale]);
+
+  const clearLiveCanvas = useCallback(() => {
+    const canvas = ensureLiveCanvasSize();
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }, [ensureLiveCanvasSize]);
+
+  const renderLiveOverlay = useCallback(() => {
+    const canvas = ensureLiveCanvasSize();
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const ds = drawStateRef.current;
+    if (ds?.draftItem) {
+      drawAnnotation(ctx, ds.draftItem, canvas.width, canvas.height);
+    }
+
+    if (ds?.mode === 'eraser' && ds.eraserPos) {
+      const eraserRadiusPagePx = 16 / viewportRef.current.scale;
+      const canvasScale = canvas.width / Math.max(1, basePageSize.width);
+      drawEraserCursor(
+        ctx,
+        ds.eraserPos.x,
+        ds.eraserPos.y,
+        eraserRadiusPagePx * canvasScale,
+        canvas.width,
+        canvas.height
+      );
+    }
+
+    if (ds?.mode === 'zoom-box' && ds.boxStart && ds.boxEnd) {
+      const x = Math.min(ds.boxStart.x, ds.boxEnd.x) * canvas.width;
+      const y = Math.min(ds.boxStart.y, ds.boxEnd.y) * canvas.height;
+      const w = Math.abs(ds.boxEnd.x - ds.boxStart.x) * canvas.width;
+      const h = Math.abs(ds.boxEnd.y - ds.boxStart.y) * canvas.height;
+      ctx.save();
+      ctx.fillStyle = 'rgba(37, 99, 235, 0.14)';
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = Math.max(2, canvas.width * 0.0025);
+      ctx.setLineDash([8, 6]);
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.restore();
+    }
+
+    if (laserPointsRef.current.length > 0) {
+      const now = performance.now();
+      const alive = drawLaserTrail(ctx, laserPointsRef.current, canvas.width, canvas.height, now);
+      if (alive) {
+        laserPointsRef.current = laserPointsRef.current.filter((p) => now - p.timestamp < LASER_TTL_MS);
+      } else {
+        laserPointsRef.current = [];
+      }
+    }
+  }, [ensureLiveCanvasSize, basePageSize.width, viewportRef]);
+
+  const scheduleLiveOverlayRender = useCallback(() => {
+    if (liveOverlayRafRef.current !== null) return;
+    liveOverlayRafRef.current = requestAnimationFrame(() => {
+      liveOverlayRafRef.current = null;
+      renderLiveOverlay();
+    });
+  }, [renderLiveOverlay]);
+
+  const startLaserLoop = useCallback(() => {
+    if (laserRafRef.current !== null) return;
+    const tick = () => {
+      renderLiveOverlay();
+      if (laserPointsRef.current.length > 0) {
+        laserRafRef.current = requestAnimationFrame(tick);
+      } else {
+        laserRafRef.current = null;
+      }
+    };
+    laserRafRef.current = requestAnimationFrame(tick);
+  }, [renderLiveOverlay]);
+
+  useEffect(() => {
+    return () => {
+      if (laserRafRef.current !== null) cancelAnimationFrame(laserRafRef.current);
+      if (liveOverlayRafRef.current !== null) cancelAnimationFrame(liveOverlayRafRef.current);
+    };
+  }, []);
+
+  const getPageRect = () => pageWrapperRef.current?.getBoundingClientRect() ?? null;
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pdfDoc) return;
+    const container = containerRef.current;
+    if (!container) return;
+
+    e.preventDefault();
+    (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+
+    // Track touch pointers for pinch-to-zoom
+    if (e.pointerType === 'touch') {
+      activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activeTouchesRef.current.size === 2) {
+        // Cancel any ongoing single-finger draw/pan and start pinch zoom
+        drawStateRef.current = null;
+        panStateRef.current = null;
+        if (hiddenErasedIds.size > 0) setHiddenErasedIds(new Set());
+        clearLiveCanvas();
+
+        const pts = Array.from(activeTouchesRef.current.values());
+        const rect = container.getBoundingClientRect();
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+        const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+
+        pinchStateRef.current = {
+          initialDist: Math.max(1, dist),
+          initialMidX: midX,
+          initialMidY: midY,
+          initialViewport: { ...viewportRef.current },
+        };
+        return;
+      }
+    }
+
+    // Palm rejection: if Pencil-only mode is ON, fingers pan instead of drawing
+    const isFingerPan = pencilOnly && e.pointerType === 'touch';
+    if (tool === 'pan' || isFingerPan || e.button === 1) {
+      panStateRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startOffsetX: viewportRef.current.offsetX,
+        startOffsetY: viewportRef.current.offsetY,
+      };
+      return;
+    }
+
+    const pageRect = getPageRect();
+    if (!pageRect) return;
+
+    if (
+      e.clientX < pageRect.left ||
+      e.clientX > pageRect.right ||
+      e.clientY < pageRect.top ||
+      e.clientY > pageRect.bottom
+    ) {
+      return;
+    }
+
+    const pt = screenToNormalized(e.clientX, e.clientY, pageRect, e.pressure);
+
+    if (tool === 'laser') {
+      drawStateRef.current = {
+        pointerId: e.pointerId,
+        mode: 'laser',
+        draftItem: null,
+        renderedPointCount: 0,
+        boxStart: null,
+        boxEnd: null,
+        eraserPos: null,
+        erasedIds: new Set(),
+      };
+      laserPointsRef.current.push({ x: pt.x, y: pt.y, timestamp: performance.now() });
+      startLaserLoop();
+      return;
+    }
+
+    if (tool === 'zoom-box') {
+      drawStateRef.current = {
+        pointerId: e.pointerId,
+        mode: 'zoom-box',
+        draftItem: null,
+        renderedPointCount: 0,
+        boxStart: pt,
+        boxEnd: pt,
+        eraserPos: null,
+        erasedIds: new Set(),
+      };
+      renderLiveOverlay();
+      return;
+    }
+
+    if (tool === 'eraser') {
+      const hitIds = annotations
+        .filter((item) => hitTestAnnotation(item, pt, basePageSize, 16 / viewportRef.current.scale))
+        .map((i) => i.id);
+      const erasedSet = new Set(hitIds);
+      drawStateRef.current = {
+        pointerId: e.pointerId,
+        mode: 'eraser',
+        draftItem: null,
+        renderedPointCount: 0,
+        boxStart: null,
+        boxEnd: null,
+        eraserPos: pt,
+        erasedIds: erasedSet,
+      };
+      if (erasedSet.size > 0) {
+        setHiddenErasedIds(new Set(erasedSet));
+      }
+      renderLiveOverlay();
+      return;
+    }
+
+    if (tool === 'pen' || tool === 'highlighter') {
+      const isHighlighter = tool === 'highlighter';
+      const draft: StrokeAnnotation = {
+        id: makeId(),
+        kind: tool,
+        color,
+        width: isHighlighter ? strokeWidth * 3.6 : strokeWidth,
+        opacity: isHighlighter ? 0.38 : 1,
+        points: [pt],
+      };
+      drawStateRef.current = {
+        pointerId: e.pointerId,
+        mode: 'stroke',
+        draftItem: draft,
+        renderedPointCount: 0,
+        boxStart: null,
+        boxEnd: null,
+        eraserPos: null,
+        erasedIds: new Set(),
+      };
+
+      if (tool === 'pen') {
+        const canvas = ensureLiveCanvasSize();
+        const ctx = canvas?.getContext('2d');
+        if (canvas && ctx) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          drawStrokeSegment(ctx, draft, 0, canvas.width, canvas.height);
+          drawStateRef.current.renderedPointCount = 1;
+        }
+      } else {
+        renderLiveOverlay();
+      }
+      return;
+    }
+
+    if (tool === 'line' || tool === 'arrow') {
+      const draft: LineAnnotation = {
+        id: makeId(),
+        kind: tool,
+        color,
+        width: strokeWidth,
+        opacity: 1,
+        start: pt,
+        end: pt,
+      };
+      drawStateRef.current = {
+        pointerId: e.pointerId,
+        mode: 'shape',
+        draftItem: draft,
+        renderedPointCount: 0,
+        boxStart: null,
+        boxEnd: null,
+        eraserPos: null,
+        erasedIds: new Set(),
+      };
+      renderLiveOverlay();
+      return;
+    }
+
+    if (tool === 'rect') {
+      const draft: RectAnnotation = {
+        id: makeId(),
+        kind: 'rect',
+        color,
+        width: strokeWidth,
+        fillMode: rectFillMode,
+        start: pt,
+        end: pt,
+      };
+      drawStateRef.current = {
+        pointerId: e.pointerId,
+        mode: 'shape',
+        draftItem: draft,
+        renderedPointCount: 0,
+        boxStart: null,
+        boxEnd: null,
+        eraserPos: null,
+        erasedIds: new Set(),
+      };
+      renderLiveOverlay();
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pdfDoc) return;
+    const container = containerRef.current;
+
+    // Update pinch-to-zoom directly on DOM via RAF
+    if (e.pointerType === 'touch' && activeTouchesRef.current.has(e.pointerId)) {
+      activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (pinchStateRef.current && activeTouchesRef.current.size === 2 && container) {
+        const pts = Array.from(activeTouchesRef.current.values());
+        const rect = container.getBoundingClientRect();
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+        const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+
+        const { initialDist, initialMidX, initialMidY, initialViewport } = pinchStateRef.current;
+        const nextScale = clamp(initialViewport.scale * (dist / initialDist), MIN_ZOOM, MAX_ZOOM);
+        const zoomed = zoomAroundFocalPoint(initialViewport, nextScale, initialMidX, initialMidY);
+        applyViewportDirect({
+          scale: zoomed.scale,
+          offsetX: zoomed.offsetX + (midX - initialMidX),
+          offsetY: zoomed.offsetY + (midY - initialMidY),
+        });
+        return;
+      }
+    }
+
+    // Pan directly on DOM via RAF
+    if (panStateRef.current && panStateRef.current.pointerId === e.pointerId) {
+      const dx = e.clientX - panStateRef.current.startX;
+      const dy = e.clientY - panStateRef.current.startY;
+      applyViewportDirect({
+        ...viewportRef.current,
+        offsetX: panStateRef.current.startOffsetX + dx,
+        offsetY: panStateRef.current.startOffsetY + dy,
+      });
+      return;
+    }
+
+    const ds = drawStateRef.current;
+    if (!ds || ds.pointerId !== e.pointerId) return;
+
+    const pageRect = getPageRect();
+    if (!pageRect) return;
+
+    // Use coalesced events when available for silky-smooth 120Hz Apple Pencil curves
+    const nativeEv = e.nativeEvent as PointerEvent;
+    const events: PointerEvent[] =
+      typeof nativeEv.getCoalescedEvents === 'function' && nativeEv.getCoalescedEvents().length > 0
+        ? nativeEv.getCoalescedEvents()
+        : [nativeEv];
+
+    if (ds.mode === 'laser') {
+      const now = performance.now();
+      for (const ev of events) {
+        const pt = screenToNormalized(ev.clientX, ev.clientY, pageRect);
+        laserPointsRef.current.push({ x: pt.x, y: pt.y, timestamp: now });
+      }
+      startLaserLoop();
+      return;
+    }
+
+    if (ds.mode === 'zoom-box') {
+      ds.boxEnd = screenToNormalized(e.clientX, e.clientY, pageRect);
+      scheduleLiveOverlayRender();
+      return;
+    }
+
+    if (ds.mode === 'eraser') {
+      const pt = screenToNormalized(e.clientX, e.clientY, pageRect);
+      ds.eraserPos = pt;
+      const hitIds = annotations
+        .filter(
+          (item) =>
+            !ds.erasedIds.has(item.id) &&
+            hitTestAnnotation(item, pt, basePageSize, 16 / viewportRef.current.scale)
+        )
+        .map((i) => i.id);
+      if (hitIds.length > 0) {
+        hitIds.forEach((id) => ds.erasedIds.add(id));
+        setHiddenErasedIds(new Set(ds.erasedIds));
+      }
+      scheduleLiveOverlayRender();
+      return;
+    }
+
+    if (ds.mode === 'stroke' && ds.draftItem && (ds.draftItem.kind === 'pen' || ds.draftItem.kind === 'highlighter')) {
+      const prevLen = ds.draftItem.points.length;
+      for (const ev of events) {
+        const pt = screenToNormalized(ev.clientX, ev.clientY, pageRect, ev.pressure);
+        const last = ds.draftItem.points[ds.draftItem.points.length - 1];
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.0012) {
+          ds.draftItem.points.push(pt);
+        }
+      }
+
+      if (ds.draftItem.points.length > prevLen) {
+        if (ds.draftItem.kind === 'pen') {
+          // O(1) incremental live stroke segment drawing (no clearRect per move)
+          const canvas = ensureLiveCanvasSize();
+          const ctx = canvas?.getContext('2d');
+          if (canvas && ctx) {
+            drawStrokeSegment(ctx, ds.draftItem, ds.renderedPointCount, canvas.width, canvas.height);
+            ds.renderedPointCount = ds.draftItem.points.length;
+          }
+        } else {
+          // Highlighter uses translucent multiply; redraw via RAF to avoid alpha overlap
+          scheduleLiveOverlayRender();
+        }
+      }
+      return;
+    }
+
+    if (ds.mode === 'shape' && ds.draftItem) {
+      let endPt = screenToNormalized(e.clientX, e.clientY, pageRect);
+      if (ds.draftItem.kind === 'rect') {
+        if (lockSquare || e.shiftKey) {
+          endPt = constrainToSquare(ds.draftItem.start, endPt, basePageSize);
+        }
+        ds.draftItem.end = endPt;
+      } else if (ds.draftItem.kind === 'line' || ds.draftItem.kind === 'arrow') {
+        ds.draftItem.end = endPt;
+      }
+      scheduleLiveOverlayRender();
+    }
+  };
+
+  const finishPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    let gestureEnded = false;
+
+    if (e.pointerType === 'touch') {
+      activeTouchesRef.current.delete(e.pointerId);
+      if (activeTouchesRef.current.size < 2 && pinchStateRef.current) {
+        pinchStateRef.current = null;
+        gestureEnded = true;
+      }
+    }
+
+    if (panStateRef.current?.pointerId === e.pointerId) {
+      panStateRef.current = null;
+      gestureEnded = true;
+    }
+
+    if (gestureEnded) {
+      commitViewportNow();
+    }
+
+    const ds = drawStateRef.current;
+    if (!ds || ds.pointerId !== e.pointerId) return;
+
+    if (ds.mode === 'eraser') {
+      if (ds.erasedIds.size > 0) {
+        onEraseAnnotations(Array.from(ds.erasedIds));
+      }
+      setHiddenErasedIds(new Set());
+    } else if (ds.mode === 'zoom-box' && ds.boxStart && ds.boxEnd) {
+      const dx = Math.abs(ds.boxEnd.x - ds.boxStart.x) * basePageSize.width;
+      const dy = Math.abs(ds.boxEnd.y - ds.boxStart.y) * basePageSize.height;
+      if (dx > 16 && dy > 16) {
+        const nextVp = computeZoomToBox(ds.boxStart, ds.boxEnd, basePageSize, containerSize);
+        applyViewportDirect(nextVp, true);
+        onZoomBoxComplete();
+      }
+    } else if (ds.draftItem) {
+      if (ds.draftItem.kind === 'line' || ds.draftItem.kind === 'arrow' || ds.draftItem.kind === 'rect') {
+        const dx = Math.abs(ds.draftItem.end.x - ds.draftItem.start.x) * basePageSize.width;
+        const dy = Math.abs(ds.draftItem.end.y - ds.draftItem.start.y) * basePageSize.height;
+        if (Math.hypot(dx, dy) > 4) {
+          onAddAnnotation(ds.draftItem);
+        }
+      } else {
+        onAddAnnotation(ds.draftItem);
+      }
+    }
+
+    drawStateRef.current = null;
+    if (laserPointsRef.current.length === 0) {
+      clearLiveCanvas();
+    } else {
+      renderLiveOverlay();
+    }
+  };
+
+  const openPageJump = () => {
+    setPageInputValue(String(pageNumber));
+    setIsEditingPage(true);
+  };
+
+  const commitPageJump = () => {
+    const parsed = parseInt(pageInputValue, 10);
+    setIsEditingPage(false);
+    if (!Number.isNaN(parsed)) {
+      const target = clamp(parsed, 1, numPages);
+      if (target !== pageNumber) {
+        onPageChange(target);
+      }
+    }
+  };
+
+  if (!pdfDoc) {
+    return (
+      <div className="empty-stage">
+        <div className="empty-card">
+          <div className="empty-icon">
+            <Upload size={34} strokeWidth={1.8} />
+          </div>
+          <h1>極簡 PDF 筆記</h1>
+          <p>專為 iPad 與 Apple Pencil 設計。開啟本機 PDF 即可畫記、局部放大並合併存檔，檔案全程不離機。</p>
+          <button type="button" className="primary-cta" onClick={onOpenFileClick}>
+            <Upload size={18} />
+            開啟 PDF 檔案
+          </button>
+          <div className="empty-hints">
+            <span>Apple Pencil 防誤觸</span>
+            <span>雙指 / 框選局部放大</span>
+            <span>直線・箭頭・方框・鐳射筆</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const cursorClass =
+    tool === 'pan'
+      ? 'cursor-grab'
+      : tool === 'zoom-box'
+        ? 'cursor-zoom-in'
+        : tool === 'eraser'
+          ? 'cursor-eraser'
+          : 'cursor-crosshair';
+
+  return (
+    <div
+      ref={containerRef}
+      className={`viewport-stage ${cursorClass}`}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishPointer}
+      onPointerCancel={finishPointer}
+    >
+      <div
+        ref={pageWrapperRef}
+        className="pdf-page-wrapper"
+        style={{
+          width: `${basePageSize.width}px`,
+          height: `${basePageSize.height}px`,
+          transform: `translate3d(${viewport.offsetX}px, ${viewport.offsetY}px, 0) scale(${viewport.scale})`,
+        }}
+      >
+        <canvas ref={pdfCanvasRef} className="page-canvas pdf-layer" />
+        <canvas ref={annoCanvasRef} className="page-canvas annotation-layer" />
+        <canvas ref={liveCanvasRef} className="page-canvas live-layer" />
+      </div>
+
+      {Math.abs(viewport.scale - 1) > 0.02 && (
+        <button
+          type="button"
+          className="zoom-reset-fab"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() =>
+            fitPageToContainer(
+              basePageSize.width,
+              basePageSize.height,
+              containerSize.width,
+              containerSize.height
+            )
+          }
+          title="一鍵還原 100% 原始比例"
+          aria-label="一鍵還原 100%"
+        >
+          <RotateCcw size={15} />
+          <span>{Math.round(viewport.scale * 100)}% 還原</span>
+        </button>
+      )}
+
+      {numPages > 1 && (
+        <div className="page-nav-pill" onPointerDown={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className="nav-btn"
+            disabled={pageNumber <= 1}
+            onClick={() => onPageChange(pageNumber - 1)}
+            aria-label="上一頁"
+          >
+            <ChevronLeft size={18} />
+          </button>
+
+          {isEditingPage ? (
+            <form
+              className="page-jump-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                commitPageJump();
+              }}
+            >
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={numPages}
+                className="page-jump-input"
+                value={pageInputValue}
+                onChange={(e) => setPageInputValue(e.target.value)}
+                onBlur={commitPageJump}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setIsEditingPage(false);
+                }}
+                autoFocus
+                aria-label="跳至頁碼"
+              />
+              <span className="page-total">/ {numPages}</span>
+            </form>
+          ) : (
+            <button
+              type="button"
+              className="page-indicator-btn"
+              onClick={openPageJump}
+              title="點擊輸入頁碼快速跳轉"
+            >
+              {pageNumber} / {numPages}
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="nav-btn"
+            disabled={pageNumber >= numPages}
+            onClick={() => onPageChange(pageNumber + 1)}
+            aria-label="下一頁"
+          >
+            <ChevronRight size={18} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

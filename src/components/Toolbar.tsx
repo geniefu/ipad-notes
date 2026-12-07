@@ -1,0 +1,331 @@
+import React from 'react';
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Eraser,
+  FolderOpen,
+  Hand,
+  Highlighter,
+  Maximize2,
+  Minus,
+  Pen,
+  Plus,
+  Redo2,
+  ScanSearch,
+  Sparkles,
+  Square,
+  Trash2,
+  Undo2,
+  Wand2,
+} from 'lucide-react';
+import {
+  PRESET_COLORS,
+  STROKE_WIDTH_PRESETS,
+  type RectFillMode,
+  type ToolType,
+} from '../types/annotation';
+
+interface ToolbarProps {
+  hasDocument: boolean;
+  fileName: string;
+  tool: ToolType;
+  color: string;
+  strokeWidth: number;
+  rectFillMode: RectFillMode;
+  lockSquare: boolean;
+  pencilOnly: boolean;
+  zoomScale: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  isSaving: boolean;
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+  onSelectTool: (tool: ToolType) => void;
+  onSelectColor: (color: string) => void;
+  onSelectWidth: (width: number) => void;
+  onSelectRectFillMode: (mode: RectFillMode) => void;
+  onToggleLockSquare: () => void;
+  onTogglePencilOnly: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onZoomReset: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onClearPage: () => void;
+  onOpenFile: () => void;
+  onSavePdf: () => void;
+}
+
+const TOOL_BUTTONS: { id: ToolType; label: string; icon: React.ReactNode }[] = [
+  { id: 'pen', label: '原子筆', icon: <Pen size={18} /> },
+  { id: 'highlighter', label: '螢光筆', icon: <Highlighter size={18} /> },
+  { id: 'line', label: '直線', icon: <Minus size={18} style={{ transform: 'rotate(-45deg)' }} /> },
+  { id: 'arrow', label: '箭頭', icon: <ArrowUpRight size={18} /> },
+  { id: 'rect', label: '方框', icon: <Square size={18} /> },
+  { id: 'laser', label: '鐳射筆', icon: <Sparkles size={18} /> },
+  { id: 'eraser', label: '橡皮擦', icon: <Eraser size={18} /> },
+  { id: 'zoom-box', label: '框選放大', icon: <ScanSearch size={18} /> },
+  { id: 'pan', label: '移動', icon: <Hand size={18} /> },
+];
+
+export const Toolbar: React.FC<ToolbarProps> = ({
+  hasDocument,
+  fileName,
+  tool,
+  color,
+  strokeWidth,
+  rectFillMode,
+  lockSquare,
+  pencilOnly,
+  zoomScale,
+  canUndo,
+  canRedo,
+  isSaving,
+  collapsed,
+  onToggleCollapsed,
+  onSelectTool,
+  onSelectColor,
+  onSelectWidth,
+  onSelectRectFillMode,
+  onToggleLockSquare,
+  onTogglePencilOnly,
+  onZoomIn,
+  onZoomOut,
+  onZoomReset,
+  onUndo,
+  onRedo,
+  onClearPage,
+  onOpenFile,
+  onSavePdf,
+}) => {
+  const showColorAndWidth =
+    hasDocument && (tool === 'pen' || tool === 'highlighter' || tool === 'line' || tool === 'arrow' || tool === 'rect');
+
+  if (collapsed && hasDocument) {
+    return (
+      <div className="toolbar-collapsed-pill">
+        <button type="button" className="icon-btn" onClick={onToggleCollapsed} title="展開工具列">
+          <ChevronDown size={18} />
+          <span className="pill-label">展開工具</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <header className="toolbar-shell">
+      <div className="toolbar-main">
+        {/* File actions */}
+        <div className="toolbar-group">
+          <button type="button" className="tool-btn" onClick={onOpenFile} title="開啟 PDF">
+            <FolderOpen size={18} />
+            <span className="btn-text">開啟</span>
+          </button>
+          <button
+            type="button"
+            className="tool-btn save-btn"
+            disabled={!hasDocument || isSaving}
+            onClick={onSavePdf}
+            title="合併筆記並儲存 PDF"
+          >
+            <Download size={18} />
+            <span className="btn-text">{isSaving ? '匯出中…' : '存檔 PDF'}</span>
+          </button>
+        </div>
+
+        {hasDocument && (
+          <>
+            <div className="toolbar-divider" />
+
+            {/* Drawing tools */}
+            <div className="toolbar-group tool-scroll">
+              {TOOL_BUTTONS.map((btn) => (
+                <button
+                  key={btn.id}
+                  type="button"
+                  className={`tool-btn ${tool === btn.id ? 'active' : ''}`}
+                  onClick={() => onSelectTool(btn.id)}
+                  title={btn.label}
+                  aria-pressed={tool === btn.id}
+                >
+                  {btn.icon}
+                  <span className="btn-text">{btn.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="toolbar-divider" />
+
+            {/* Undo / Redo / Clear / Zoom / Palm rejection */}
+            <div className="toolbar-group">
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={!canUndo}
+                onClick={onUndo}
+                title="復原"
+                aria-label="復原"
+              >
+                <Undo2 size={18} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={!canRedo}
+                onClick={onRedo}
+                title="重做"
+                aria-label="重做"
+              >
+                <Redo2 size={18} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn danger-hover"
+                onClick={onClearPage}
+                title="清除本頁筆記"
+                aria-label="清除本頁筆記"
+              >
+                <Trash2 size={18} />
+              </button>
+
+              <div className="zoom-pill">
+                <button type="button" className="zoom-step-btn" onClick={onZoomOut} aria-label="縮小">
+                  <Minus size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={`zoom-reset-btn ${Math.abs(zoomScale - 1) > 0.02 ? 'is-zoomed' : ''}`}
+                  onClick={onZoomReset}
+                  title="一鍵還原 100%"
+                >
+                  {Math.round(zoomScale * 100)}%
+                </button>
+                <button type="button" className="zoom-step-btn" onClick={onZoomIn} aria-label="放大">
+                  <Plus size={14} />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className={`tool-btn pencil-toggle ${pencilOnly ? 'active-green' : ''}`}
+                onClick={onTogglePencilOnly}
+                title={
+                  pencilOnly
+                    ? '防誤觸已開啟：Apple Pencil 書寫，手指滑動與縮放'
+                    : '防誤觸已關閉：手指與觸控筆皆可書寫'
+                }
+              >
+                <Wand2 size={16} />
+                <span className="btn-text">{pencilOnly ? '僅筆寫' : '筆+手'}</span>
+              </button>
+
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={onToggleCollapsed}
+                title="收合工具列"
+                aria-label="收合工具列"
+              >
+                <ChevronUp size={18} />
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Contextual sub-bar: colors, stroke width, rectangle outline/fill & square lock */}
+      {showColorAndWidth && (
+        <div className="toolbar-sub">
+          <div className="sub-group" aria-label="顏色選擇">
+            {PRESET_COLORS.map((c) => (
+              <button
+                key={c.value}
+                type="button"
+                className={`color-dot ${color.toLowerCase() === c.value.toLowerCase() ? 'selected' : ''}`}
+                style={{ backgroundColor: c.value }}
+                onClick={() => onSelectColor(c.value)}
+                title={c.name}
+                aria-label={c.name}
+              />
+            ))}
+            <label className="custom-color-wrap" title="自訂顏色">
+              <input
+                type="color"
+                value={color}
+                onChange={(e) => onSelectColor(e.target.value)}
+                aria-label="自訂顏色"
+              />
+              <span className="custom-color-ring" style={{ backgroundColor: color }} />
+            </label>
+          </div>
+
+          <div className="sub-divider" />
+
+          <div className="sub-group" aria-label="筆畫粗細">
+            {STROKE_WIDTH_PRESETS.map((preset, idx) => (
+              <button
+                key={preset.label}
+                type="button"
+                className={`width-btn ${strokeWidth === preset.value ? 'selected' : ''}`}
+                onClick={() => onSelectWidth(preset.value)}
+                title={`粗細：${preset.label}`}
+              >
+                <span
+                  className="width-dot"
+                  style={{
+                    width: `${5 + idx * 3}px`,
+                    height: `${5 + idx * 3}px`,
+                    backgroundColor: color,
+                  }}
+                />
+              </button>
+            ))}
+          </div>
+
+          {tool === 'rect' && (
+            <>
+              <div className="sub-divider" />
+              <div className="sub-group segmented" aria-label="方框樣式">
+                <button
+                  type="button"
+                  className={`seg-btn ${rectFillMode === 'outline' ? 'selected' : ''}`}
+                  onClick={() => onSelectRectFillMode('outline')}
+                >
+                  框線
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${rectFillMode === 'translucent' ? 'selected' : ''}`}
+                  onClick={() => onSelectRectFillMode('translucent')}
+                >
+                  半透明填滿
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${rectFillMode === 'solid' ? 'selected' : ''}`}
+                  onClick={() => onSelectRectFillMode('solid')}
+                >
+                  實心填滿
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className={`square-lock-btn ${lockSquare ? 'selected' : ''}`}
+                onClick={onToggleLockSquare}
+                title="鎖定 1:1 正方形比例"
+              >
+                <Maximize2 size={14} />
+                <span>{lockSquare ? '正方形 (1:1)' : '自由長方形'}</span>
+              </button>
+            </>
+          )}
+
+          {fileName && <span className="file-badge" title={fileName}>{fileName}</span>}
+        </div>
+      )}
+    </header>
+  );
+};

@@ -1,0 +1,496 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { Toolbar } from './components/Toolbar';
+import { PdfViewport } from './components/PdfViewport';
+import {
+  STROKE_WIDTH_PRESETS,
+  type AnnotationItem,
+  type DocumentAnnotations,
+  type RectFillMode,
+  type ToolType,
+  type ViewportTransform,
+} from './types/annotation';
+import {
+  buildDraftKey,
+  loadDraftAnnotations,
+  saveDraftAnnotations,
+} from './utils/draftStorage';
+import { exportAnnotatedPdf, shareOrDownloadPdfBytes } from './utils/pdfExporter';
+import { MAX_ZOOM, MIN_ZOOM, clamp } from './utils/geometry';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
+
+interface HistoryEntry {
+  page: number;
+  prevItems: AnnotationItem[];
+  nextItems: AnnotationItem[];
+}
+
+type WidthBucket = 'pen' | 'highlighter' | 'shape';
+
+interface UserPrefs {
+  inkColor: string;
+  highlighterColor: string;
+  toolWidths: Record<WidthBucket, number>;
+  rectFillMode: RectFillMode;
+  lockSquare: boolean;
+  pencilOnly: boolean;
+}
+
+const PREFS_STORAGE_KEY = 'ipad-pdf-notes:prefs:v1';
+
+const DEFAULT_PREFS: UserPrefs = {
+  inkColor: '#1e293b',
+  highlighterColor: '#facc15',
+  toolWidths: {
+    pen: STROKE_WIDTH_PRESETS[1].value,
+    highlighter: STROKE_WIDTH_PRESETS[2].value,
+    shape: STROKE_WIDTH_PRESETS[1].value,
+  },
+  rectFillMode: 'outline',
+  lockSquare: false,
+  pencilOnly: true,
+};
+
+const TOOL_SHORTCUT_ORDER: ToolType[] = [
+  'pen',
+  'highlighter',
+  'line',
+  'arrow',
+  'rect',
+  'laser',
+  'eraser',
+  'zoom-box',
+  'pan',
+];
+
+function getWidthBucket(tool: ToolType): WidthBucket {
+  if (tool === 'highlighter') return 'highlighter';
+  if (tool === 'line' || tool === 'arrow' || tool === 'rect') return 'shape';
+  return 'pen';
+}
+
+function loadUserPrefs(): UserPrefs {
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PREFS;
+    const parsed = JSON.parse(raw) as Partial<UserPrefs>;
+    return {
+      inkColor: typeof parsed.inkColor === 'string' ? parsed.inkColor : DEFAULT_PREFS.inkColor,
+      highlighterColor:
+        typeof parsed.highlighterColor === 'string'
+          ? parsed.highlighterColor
+          : DEFAULT_PREFS.highlighterColor,
+      toolWidths: {
+        pen: parsed.toolWidths?.pen ?? DEFAULT_PREFS.toolWidths.pen,
+        highlighter: parsed.toolWidths?.highlighter ?? DEFAULT_PREFS.toolWidths.highlighter,
+        shape: parsed.toolWidths?.shape ?? DEFAULT_PREFS.toolWidths.shape,
+      },
+      rectFillMode:
+        parsed.rectFillMode === 'outline' ||
+        parsed.rectFillMode === 'translucent' ||
+        parsed.rectFillMode === 'solid'
+          ? parsed.rectFillMode
+          : DEFAULT_PREFS.rectFillMode,
+      lockSquare: typeof parsed.lockSquare === 'boolean' ? parsed.lockSquare : DEFAULT_PREFS.lockSquare,
+      pencilOnly: typeof parsed.pencilOnly === 'boolean' ? parsed.pencilOnly : DEFAULT_PREFS.pencilOnly,
+    };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
+export default function App() {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const resetZoomRef = useRef<(() => void) | null>(null);
+
+  const [initialPrefs] = useState<UserPrefs>(() => loadUserPrefs());
+
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [originalBytes, setOriginalBytes] = useState<Uint8Array | null>(null);
+  const [fileName, setFileName] = useState<string>('');
+  const [draftKey, setDraftKey] = useState<string | null>(null);
+
+  const [pageNumber, setPageNumber] = useState<number>(1);
+  const [numPages, setNumPages] = useState<number>(0);
+
+  const [tool, setTool] = useState<ToolType>('pen');
+  const [lastDrawTool, setLastDrawTool] = useState<ToolType>('pen');
+  const [inkColor, setInkColor] = useState<string>(initialPrefs.inkColor);
+  const [highlighterColor, setHighlighterColor] = useState<string>(initialPrefs.highlighterColor);
+  const [toolWidths, setToolWidths] = useState<Record<WidthBucket, number>>(initialPrefs.toolWidths);
+  const [rectFillMode, setRectFillMode] = useState<RectFillMode>(initialPrefs.rectFillMode);
+  const [lockSquare, setLockSquare] = useState<boolean>(initialPrefs.lockSquare);
+  const [pencilOnly, setPencilOnly] = useState<boolean>(initialPrefs.pencilOnly);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState<boolean>(false);
+
+  const [viewport, setViewport] = useState<ViewportTransform>({
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+  });
+
+  const [annotations, setAnnotations] = useState<DocumentAnnotations>({});
+  const [undoStack, setUndoStack] = useState<HistoryEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<HistoryEntry[]>([]);
+
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Persist user preferences to localStorage
+  useEffect(() => {
+    try {
+      const prefs: UserPrefs = {
+        inkColor,
+        highlighterColor,
+        toolWidths,
+        rectFillMode,
+        lockSquare,
+        pencilOnly,
+      };
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    } catch {
+      // Ignore storage quota / private mode errors
+    }
+  }, [inkColor, highlighterColor, toolWidths, rectFillMode, lockSquare, pencilOnly]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  const activeColor = tool === 'highlighter' ? highlighterColor : inkColor;
+  const activeWidthBucket = getWidthBucket(tool);
+  const activeStrokeWidth = toolWidths[activeWidthBucket];
+
+  const handleSelectColor = useCallback(
+    (nextColor: string) => {
+      if (tool === 'highlighter') {
+        setHighlighterColor(nextColor);
+      } else {
+        setInkColor(nextColor);
+      }
+    },
+    [tool]
+  );
+
+  const handleSelectWidth = useCallback(
+    (nextWidth: number) => {
+      const bucket = getWidthBucket(tool);
+      setToolWidths((prev) => ({ ...prev, [bucket]: nextWidth }));
+    },
+    [tool]
+  );
+
+  const handleSelectTool = useCallback((nextTool: ToolType) => {
+    setTool(nextTool);
+    if (nextTool !== 'zoom-box' && nextTool !== 'pan') {
+      setLastDrawTool(nextTool);
+    }
+  }, []);
+
+  // Load PDF file into memory + restore draft if available
+  const loadPdfFile = useCallback(
+    async (file: File) => {
+      try {
+        const buffer = await file.arrayBuffer();
+        const rawBytes = new Uint8Array(buffer);
+        // Pass a cloned slice to pdf.js because its worker detaches the buffer
+        const loadingTask = pdfjsLib.getDocument({ data: rawBytes.slice() });
+        const loadedDoc = await loadingTask.promise;
+
+        setPdfDoc((prev) => {
+          prev?.destroy();
+          return loadedDoc;
+        });
+        setOriginalBytes(rawBytes);
+        setFileName(file.name);
+        setNumPages(loadedDoc.numPages);
+        setPageNumber(1);
+        setUndoStack([]);
+        setRedoStack([]);
+
+        const key = buildDraftKey(file.name, file.size);
+        setDraftKey(key);
+        const savedDraft = await loadDraftAnnotations(key);
+        if (savedDraft && Object.keys(savedDraft).length > 0) {
+          setAnnotations(savedDraft);
+          showToast('已恢復上次暫存的筆記');
+        } else {
+          setAnnotations({});
+        }
+      } catch (err) {
+        console.error(err);
+        showToast('無法讀取此 PDF 檔案，請確認檔案未損毀');
+      }
+    },
+    [showToast]
+  );
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      void loadPdfFile(file);
+    }
+    e.target.value = '';
+  };
+
+  // Auto-save draft annotations to IndexedDB
+  useEffect(() => {
+    if (!draftKey) return;
+    const timer = window.setTimeout(() => {
+      void saveDraftAnnotations(draftKey, annotations);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [draftKey, annotations]);
+
+  const commitPageChange = useCallback(
+    (page: number, updater: (current: AnnotationItem[]) => AnnotationItem[]) => {
+      setAnnotations((prev) => {
+        const current = prev[page] ?? [];
+        const next = updater(current);
+        if (next === current) return prev;
+        setUndoStack((u) => [...u.slice(-49), { page, prevItems: current, nextItems: next }]);
+        setRedoStack([]);
+        return { ...prev, [page]: next };
+      });
+    },
+    []
+  );
+
+  const handleAddAnnotation = useCallback(
+    (item: AnnotationItem) => {
+      commitPageChange(pageNumber, (cur) => [...cur, item]);
+    },
+    [commitPageChange, pageNumber]
+  );
+
+  const handleEraseAnnotations = useCallback(
+    (ids: string[]) => {
+      const idSet = new Set(ids);
+      commitPageChange(pageNumber, (cur) => cur.filter((item) => !idSet.has(item.id)));
+    },
+    [commitPageChange, pageNumber]
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const last = stack[stack.length - 1];
+      setAnnotations((prev) => ({ ...prev, [last.page]: last.prevItems }));
+      setRedoStack((r) => [...r, last]);
+      if (last.page !== pageNumber) setPageNumber(last.page);
+      return stack.slice(0, -1);
+    });
+  }, [pageNumber]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const last = stack[stack.length - 1];
+      setAnnotations((prev) => ({ ...prev, [last.page]: last.nextItems }));
+      setUndoStack((u) => [...u, last]);
+      if (last.page !== pageNumber) setPageNumber(last.page);
+      return stack.slice(0, -1);
+    });
+  }, [pageNumber]);
+
+  const handleClearPage = useCallback(() => {
+    const cur = annotations[pageNumber] ?? [];
+    if (cur.length === 0) return;
+    if (!window.confirm(`確定要清除第 ${pageNumber} 頁的所有筆記嗎？`)) return;
+    commitPageChange(pageNumber, () => []);
+  }, [annotations, pageNumber, commitPageChange]);
+
+  const handleSavePdf = useCallback(async () => {
+    if (!originalBytes) return;
+    setIsSaving(true);
+    try {
+      const mergedBytes = await exportAnnotatedPdf(originalBytes, annotations);
+      const baseName = fileName.replace(/\.pdf$/i, '') || 'document';
+      const outcome = await shareOrDownloadPdfBytes(mergedBytes, `${baseName}_筆記.pdf`);
+      if (outcome === 'shared') {
+        showToast('已完成分享或儲存 PDF');
+      } else if (outcome === 'downloaded') {
+        showToast('已合併筆記並匯出 PDF');
+      }
+    } catch (err) {
+      console.error(err);
+      showToast('匯出 PDF 失敗，請重試');
+    } finally {
+      setIsSaving(false);
+    }
+  }, [originalBytes, annotations, fileName, showToast]);
+
+  const handleZoomStep = useCallback((factor: number) => {
+    setViewport((cur) => {
+      const nextScale = clamp(cur.scale * factor, MIN_ZOOM, MAX_ZOOM);
+      const centerX = window.innerWidth / 2;
+      const centerY = window.innerHeight / 2;
+      const ratio = nextScale / cur.scale;
+      return {
+        scale: nextScale,
+        offsetX: centerX - (centerX - cur.offsetX) * ratio,
+        offsetY: centerY - (centerY - cur.offsetY) * ratio,
+      };
+    });
+  }, []);
+
+  // Keyboard shortcuts for desktop / iPad external keyboard
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && key === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && key === 's') {
+        if (originalBytes) {
+          e.preventDefault();
+          void handleSavePdf();
+        }
+        return;
+      }
+
+      if (!pdfDoc) return;
+
+      if (e.key === 'ArrowLeft' && pageNumber > 1) {
+        setPageNumber((p) => Math.max(1, p - 1));
+      } else if (e.key === 'ArrowRight' && pageNumber < numPages) {
+        setPageNumber((p) => Math.min(numPages, p + 1));
+      } else if (e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        handleZoomStep(1.25);
+      } else if (e.key === '-') {
+        e.preventDefault();
+        handleZoomStep(0.8);
+      } else if (e.key === '0') {
+        e.preventDefault();
+        resetZoomRef.current?.();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key >= '1' && e.key <= '9') {
+        const idx = Number(e.key) - 1;
+        const nextTool = TOOL_SHORTCUT_ORDER[idx];
+        if (nextTool) {
+          handleSelectTool(nextTool);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    pdfDoc,
+    originalBytes,
+    handleUndo,
+    handleRedo,
+    handleSavePdf,
+    handleZoomStep,
+    handleSelectTool,
+    pageNumber,
+    numPages,
+  ]);
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files?.[0];
+    if (file && file.type === 'application/pdf') {
+      void loadPdfFile(file);
+    }
+  };
+
+  return (
+    <div
+      className="app-root"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleDrop}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        className="hidden-file-input"
+        onChange={handleFileInputChange}
+      />
+
+      <Toolbar
+        hasDocument={Boolean(pdfDoc)}
+        fileName={fileName}
+        tool={tool}
+        color={activeColor}
+        strokeWidth={activeStrokeWidth}
+        rectFillMode={rectFillMode}
+        lockSquare={lockSquare}
+        pencilOnly={pencilOnly}
+        zoomScale={viewport.scale}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        isSaving={isSaving}
+        collapsed={toolbarCollapsed}
+        onToggleCollapsed={() => setToolbarCollapsed((c) => !c)}
+        onSelectTool={handleSelectTool}
+        onSelectColor={handleSelectColor}
+        onSelectWidth={handleSelectWidth}
+        onSelectRectFillMode={setRectFillMode}
+        onToggleLockSquare={() => setLockSquare((v) => !v)}
+        onTogglePencilOnly={() => setPencilOnly((v) => !v)}
+        onZoomIn={() => handleZoomStep(1.25)}
+        onZoomOut={() => handleZoomStep(0.8)}
+        onZoomReset={() => resetZoomRef.current?.()}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onClearPage={handleClearPage}
+        onOpenFile={() => fileInputRef.current?.click()}
+        onSavePdf={() => void handleSavePdf()}
+      />
+
+      <PdfViewport
+        pdfDoc={pdfDoc}
+        pageNumber={pageNumber}
+        numPages={numPages}
+        annotations={annotations[pageNumber] ?? []}
+        tool={tool}
+        color={activeColor}
+        strokeWidth={activeStrokeWidth}
+        rectFillMode={rectFillMode}
+        lockSquare={lockSquare}
+        pencilOnly={pencilOnly}
+        viewport={viewport}
+        onViewportChange={setViewport}
+        onAddAnnotation={handleAddAnnotation}
+        onEraseAnnotations={handleEraseAnnotations}
+        onPageChange={setPageNumber}
+        onOpenFileClick={() => fileInputRef.current?.click()}
+        onZoomBoxComplete={() => setTool(lastDrawTool)}
+        onResetZoomRequestRef={resetZoomRef}
+      />
+
+      {toast && <div className="toast-banner">{toast}</div>}
+    </div>
+  );
+}

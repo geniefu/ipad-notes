@@ -1,0 +1,360 @@
+import { LineCapStyle, PDFDocument, rgb } from 'pdf-lib';
+import type { AnnotationItem, DocumentAnnotations } from '../types/annotation';
+import { simplifyStrokePoints } from './geometry';
+
+export function hexToPdfRgb(hex: string) {
+  const clean = hex.replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  const num = parseInt(full, 16);
+  const r = ((num >> 16) & 255) / 255;
+  const g = ((num >> 8) & 255) / 255;
+  const b = (num & 255) / 255;
+  return rgb(
+    Number.isFinite(r) ? r : 0,
+    Number.isFinite(g) ? g : 0,
+    Number.isFinite(b) ? b : 0
+  );
+}
+
+/**
+ * Map normalized visual page coordinates (top-left origin, [0,1]x[0,1])
+ * into PDF user-space coordinates (bottom-left origin), accounting for
+ * page rotation and optional CropBox/MediaBox origin offset.
+ */
+export function normalizedToPdfPoint(
+  nx: number,
+  ny: number,
+  rawWidth: number,
+  rawHeight: number,
+  rotationAngle: number,
+  offsetX = 0,
+  offsetY = 0
+): { x: number; y: number } {
+  const rot = ((rotationAngle % 360) + 360) % 360;
+  if (rot === 90) {
+    return {
+      x: offsetX + ny * rawWidth,
+      y: offsetY + nx * rawHeight,
+    };
+  }
+  if (rot === 180) {
+    return {
+      x: offsetX + (1 - nx) * rawWidth,
+      y: offsetY + ny * rawHeight,
+    };
+  }
+  if (rot === 270) {
+    return {
+      x: offsetX + (1 - ny) * rawWidth,
+      y: offsetY + (1 - nx) * rawHeight,
+    };
+  }
+  // 0 degrees
+  return {
+    x: offsetX + nx * rawWidth,
+    y: offsetY + (1 - ny) * rawHeight,
+  };
+}
+
+function getVisualWidth(rawWidth: number, rawHeight: number, rotationAngle: number): number {
+  const rot = ((rotationAngle % 360) + 360) % 360;
+  return rot === 90 || rot === 270 ? rawHeight : rawWidth;
+}
+
+/**
+ * Build a smooth quadratic SVG path string in pdf-lib drawSvgPath({ x: 0, y: 0 }) space,
+ * where SVG (sx, sy) maps directly to PDF (sx, -sy).
+ */
+function buildSmoothPdfSvgPath(points: { x: number; y: number }[]): string {
+  if (points.length === 0) return '';
+  if (points.length === 1) {
+    const p = points[0];
+    return `M ${p.x.toFixed(2)} ${(-p.y).toFixed(2)} L ${(p.x + 0.1).toFixed(2)} ${(-p.y).toFixed(2)}`;
+  }
+
+  const cmds: string[] = [`M ${points[0].x.toFixed(2)} ${(-points[0].y).toFixed(2)}`];
+  if (points.length === 2) {
+    cmds.push(`L ${points[1].x.toFixed(2)} ${(-points[1].y).toFixed(2)}`);
+  } else {
+    for (let i = 1; i < points.length - 1; i++) {
+      const midX = (points[i].x + points[i + 1].x) / 2;
+      const midY = (points[i].y + points[i + 1].y) / 2;
+      cmds.push(
+        `Q ${points[i].x.toFixed(2)} ${(-points[i].y).toFixed(2)} ${midX.toFixed(2)} ${(-midY).toFixed(2)}`
+      );
+    }
+    const last = points[points.length - 1];
+    cmds.push(`L ${last.x.toFixed(2)} ${(-last.y).toFixed(2)}`);
+  }
+  return cmds.join(' ');
+}
+
+/**
+ * Merge all annotations directly into the original PDF as crisp vector graphics.
+ * Laser pointer strokes are ephemeral and never included.
+ */
+export async function exportAnnotatedPdf(
+  originalPdfBytes: Uint8Array,
+  annotations: DocumentAnnotations
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.load(originalPdfBytes, {
+    ignoreEncryption: true,
+  });
+  const pages = pdfDoc.getPages();
+
+  for (const [pageKey, items] of Object.entries(annotations)) {
+    const pageIndex = Number(pageKey) - 1;
+    if (pageIndex < 0 || pageIndex >= pages.length || !items || items.length === 0) {
+      continue;
+    }
+
+    const page = pages[pageIndex];
+    const box = page.getCropBox() ?? page.getMediaBox();
+    const rawW = box.width;
+    const rawH = box.height;
+    const offsetX = box.x;
+    const offsetY = box.y;
+    const rotation = page.getRotation().angle;
+    const visualW = getVisualWidth(rawW, rawH, rotation);
+
+    for (const item of items) {
+      drawItemOnPdfPage(page, item, rawW, rawH, offsetX, offsetY, visualW, rotation);
+    }
+  }
+
+  return pdfDoc.save();
+}
+
+function drawItemOnPdfPage(
+  page: ReturnType<PDFDocument['getPages']>[number],
+  item: AnnotationItem,
+  rawW: number,
+  rawH: number,
+  offsetX: number,
+  offsetY: number,
+  visualW: number,
+  rotation: number
+): void {
+  const color = hexToPdfRgb(item.color);
+
+  if (item.kind === 'pen' || item.kind === 'highlighter') {
+    const rawPts = item.points;
+    if (rawPts.length === 0) return;
+    const baseThickness = Math.max(0.8, item.width * visualW);
+
+    if (rawPts.length === 1) {
+      const p = normalizedToPdfPoint(rawPts[0].x, rawPts[0].y, rawW, rawH, rotation, offsetX, offsetY);
+      page.drawCircle({
+        x: p.x,
+        y: p.y,
+        size: baseThickness / 2,
+        color,
+        opacity: item.opacity,
+      });
+      return;
+    }
+
+    const simplified = simplifyStrokePoints(
+      rawPts,
+      item.kind === 'highlighter' ? 0.0009 : 0.0006,
+      item.kind === 'pen'
+    );
+
+    const hasPressureVariation =
+      item.kind === 'pen' &&
+      simplified.some((p) => p.pressure !== undefined && p.pressure > 0 && Math.abs(p.pressure - 0.5) > 0.05);
+
+    // Use a single continuous vector SVG path for highlighters and uniform-pressure pen strokes.
+    // This eliminates dark overlap dots at joints for translucent highlighters and cuts PDF size dramatically.
+    if (item.kind === 'highlighter' || !hasPressureVariation) {
+      const pdfPts = simplified.map((pt) =>
+        normalizedToPdfPoint(pt.x, pt.y, rawW, rawH, rotation, offsetX, offsetY)
+      );
+      const svgPath = buildSmoothPdfSvgPath(pdfPts);
+      page.drawSvgPath(svgPath, {
+        x: 0,
+        y: 0,
+        borderColor: color,
+        borderWidth: baseThickness,
+        borderOpacity: item.opacity,
+        borderLineCap: item.kind === 'highlighter' ? LineCapStyle.Butt : LineCapStyle.Round,
+      });
+      return;
+    }
+
+    // Variable-pressure Apple Pencil strokes
+    for (let i = 1; i < simplified.length; i++) {
+      const a = simplified[i - 1];
+      const b = simplified[i];
+      const p1 = normalizedToPdfPoint(a.x, a.y, rawW, rawH, rotation, offsetX, offsetY);
+      const p2 = normalizedToPdfPoint(b.x, b.y, rawW, rawH, rotation, offsetX, offsetY);
+
+      const pressure = ((a.pressure ?? 0.5) + (b.pressure ?? 0.5)) / 2;
+      const mult =
+        pressure > 0 && pressure !== 0.5
+          ? 0.65 + Math.min(1, Math.max(0, pressure)) * 0.8
+          : 1;
+
+      page.drawLine({
+        start: p1,
+        end: p2,
+        thickness: Math.max(0.8, baseThickness * mult),
+        color,
+        opacity: item.opacity,
+        lineCap: LineCapStyle.Round,
+      });
+    }
+    return;
+  }
+
+  if (item.kind === 'line' || item.kind === 'arrow') {
+    const p1 = normalizedToPdfPoint(item.start.x, item.start.y, rawW, rawH, rotation, offsetX, offsetY);
+    const p2 = normalizedToPdfPoint(item.end.x, item.end.y, rawW, rawH, rotation, offsetX, offsetY);
+    const thickness = Math.max(1, item.width * visualW);
+
+    if (item.kind === 'line') {
+      page.drawLine({
+        start: p1,
+        end: p2,
+        thickness,
+        color,
+        opacity: item.opacity,
+        lineCap: LineCapStyle.Round,
+      });
+      return;
+    }
+
+    // Arrow shaft + filled triangular arrowhead in PDF coordinate space
+    const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const headLen = Math.max(10, thickness * 4.2);
+    const shaftLen = Math.max(0, dist - headLen * 0.65);
+
+    page.drawLine({
+      start: p1,
+      end: {
+        x: p1.x + Math.cos(angle) * shaftLen,
+        y: p1.y + Math.sin(angle) * shaftLen,
+      },
+      thickness,
+      color,
+      opacity: item.opacity,
+      lineCap: LineCapStyle.Round,
+    });
+
+    const spread = Math.PI / 6.5;
+    const leftX = p2.x - headLen * Math.cos(angle - spread);
+    const leftY = p2.y - headLen * Math.sin(angle - spread);
+    const rightX = p2.x - headLen * Math.cos(angle + spread);
+    const rightY = p2.y - headLen * Math.sin(angle + spread);
+
+    const svgPath = `M ${p2.x.toFixed(2)} ${(-p2.y).toFixed(2)} L ${leftX.toFixed(2)} ${(-leftY).toFixed(2)} L ${rightX.toFixed(2)} ${(-rightY).toFixed(2)} Z`;
+    page.drawSvgPath(svgPath, {
+      x: 0,
+      y: 0,
+      color,
+      opacity: item.opacity,
+    });
+    return;
+  }
+
+  if (item.kind === 'rect') {
+    const p1 = normalizedToPdfPoint(item.start.x, item.start.y, rawW, rawH, rotation, offsetX, offsetY);
+    const p2 = normalizedToPdfPoint(item.end.x, item.end.y, rawW, rawH, rotation, offsetX, offsetY);
+    const x = Math.min(p1.x, p2.x);
+    const y = Math.min(p1.y, p2.y);
+    const width = Math.abs(p2.x - p1.x);
+    const height = Math.abs(p2.y - p1.y);
+    const borderWidth = Math.max(1, item.width * visualW);
+
+    if (item.fillMode === 'translucent') {
+      page.drawRectangle({
+        x,
+        y,
+        width,
+        height,
+        color,
+        opacity: 0.28,
+        borderColor: color,
+        borderWidth,
+        borderOpacity: 0.95,
+      });
+    } else if (item.fillMode === 'solid') {
+      page.drawRectangle({
+        x,
+        y,
+        width,
+        height,
+        color,
+        opacity: 1,
+      });
+    } else {
+      page.drawRectangle({
+        x,
+        y,
+        width,
+        height,
+        borderColor: color,
+        borderWidth,
+        borderOpacity: 1,
+      });
+    }
+  }
+}
+
+/**
+ * Trigger standard browser download for the saved PDF.
+ */
+export function downloadPdfBytes(bytes: Uint8Array, fileName: string): void {
+  const safeBytes = new Uint8Array(bytes);
+  const blob = new Blob([safeBytes], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/**
+ * On iPadOS / mobile browsers supporting Web Share API with files, invoke the native
+ * Share Sheet (Save to Files, AirDrop, etc.). Falls back cleanly to browser download.
+ */
+export async function shareOrDownloadPdfBytes(
+  bytes: Uint8Array,
+  fileName: string
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  const safeBytes = new Uint8Array(bytes);
+  const isTouchDevice =
+    typeof navigator !== 'undefined' &&
+    (navigator.maxTouchPoints > 0 || /iPad|iPhone|iPod/i.test(navigator.userAgent));
+
+  if (isTouchDevice && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      const file = new File([safeBytes], fileName, { type: 'application/pdf' });
+      if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: fileName,
+        });
+        return 'shared';
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return 'cancelled';
+      }
+      // Fall through to standard download if share fails
+    }
+  }
+
+  downloadPdfBytes(safeBytes, fileName);
+  return 'downloaded';
+}
