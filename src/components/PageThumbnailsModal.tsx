@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { FilePlus2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, FilePlus2, X } from 'lucide-react';
 import type { AnnotationItem, DocumentAnnotations } from '../types/annotation';
 import { drawAllAnnotations } from '../utils/canvasRenderer';
 import { clamp } from '../utils/geometry';
@@ -12,15 +12,25 @@ interface PageThumbnailsModalProps {
   allAnnotations: DocumentAnnotations;
   onSelectPage: (page: number) => void;
   onInsertBlankPage: () => void;
+  onMovePage: (fromPage: number, toPage: number) => Promise<void>;
   onClose: () => void;
 }
 
 interface ThumbnailCardProps {
   pdfDoc: PDFDocumentProxy;
   pageNumber: number;
+  numPages: number;
   isActive: boolean;
+  isDragTarget: boolean;
+  isBusy: boolean;
   annotations: AnnotationItem[];
   onSelect: () => void;
+  onMoveLeft: () => void;
+  onMoveRight: () => void;
+  onDragStart: () => void;
+  onDragOver: (e: React.DragEvent) => void;
+  onDrop: () => void;
+  onDragEnd: () => void;
 }
 
 const THUMB_TARGET_WIDTH = 220;
@@ -28,11 +38,20 @@ const THUMB_TARGET_WIDTH = 220;
 const ThumbnailCard: React.FC<ThumbnailCardProps> = ({
   pdfDoc,
   pageNumber,
+  numPages,
   isActive,
+  isDragTarget,
+  isBusy,
   annotations,
   onSelect,
+  onMoveLeft,
+  onMoveRight,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
 }) => {
-  const cardRef = useRef<HTMLButtonElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isVisible, setIsVisible] = useState<boolean>(false);
   const [rendered, setRendered] = useState<boolean>(false);
@@ -60,6 +79,7 @@ const ThumbnailCard: React.FC<ThumbnailCardProps> = ({
     if (!isVisible) return;
     let cancelled = false;
     let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
+    setRendered(false);
 
     (async () => {
       try {
@@ -82,7 +102,6 @@ const ThumbnailCard: React.FC<ThumbnailCardProps> = ({
         if (cancelled) return;
 
         if (annotations.length > 0) {
-          // Overlay page annotations onto thumbnail for easy recognition
           const overlay = document.createElement('canvas');
           overlay.width = canvas.width;
           overlay.height = canvas.height;
@@ -94,7 +113,7 @@ const ThumbnailCard: React.FC<ThumbnailCardProps> = ({
         }
         setRendered(true);
       } catch {
-        // Cancelled on modal close
+        // Cancelled on modal close or page reorder
       }
     })();
 
@@ -105,20 +124,57 @@ const ThumbnailCard: React.FC<ThumbnailCardProps> = ({
   }, [isVisible, pdfDoc, pageNumber, annotations]);
 
   return (
-    <button
+    <div
       ref={cardRef}
-      type="button"
-      className={`thumb-card ${isActive ? 'active' : ''}`}
-      onClick={onSelect}
-      aria-current={isActive ? 'page' : undefined}
+      className={`thumb-card ${isActive ? 'active' : ''} ${isDragTarget ? 'drag-target' : ''}`}
+      draggable={numPages > 1 && !isBusy}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
     >
-      <div className="thumb-preview-box">
-        <canvas ref={canvasRef} className={`thumb-canvas ${rendered ? 'loaded' : ''}`} />
-        {!rendered && <span className="thumb-placeholder">{pageNumber}</span>}
-        {annotations.length > 0 && <span className="thumb-note-dot" title="此頁有筆記" />}
+      <button
+        type="button"
+        className="thumb-preview-btn"
+        onClick={onSelect}
+        aria-current={isActive ? 'page' : undefined}
+        title={`跳至第 ${pageNumber} 頁`}
+      >
+        <div className="thumb-preview-box">
+          <canvas ref={canvasRef} className={`thumb-canvas ${rendered ? 'loaded' : ''}`} />
+          {!rendered && <span className="thumb-placeholder">{pageNumber}</span>}
+          {annotations.length > 0 && <span className="thumb-note-dot" title="此頁有筆記" />}
+        </div>
+      </button>
+
+      <div className="thumb-footer">
+        {numPages > 1 && (
+          <button
+            type="button"
+            className="thumb-move-btn"
+            disabled={isBusy || pageNumber <= 1}
+            onClick={onMoveLeft}
+            title="往前移一頁"
+            aria-label={`將第 ${pageNumber} 頁往前移`}
+          >
+            <ChevronLeft size={14} />
+          </button>
+        )}
+        <span className="thumb-label">第 {pageNumber} 頁</span>
+        {numPages > 1 && (
+          <button
+            type="button"
+            className="thumb-move-btn"
+            disabled={isBusy || pageNumber >= numPages}
+            onClick={onMoveRight}
+            title="往後移一頁"
+            aria-label={`將第 ${pageNumber} 頁往後移`}
+          >
+            <ChevronRight size={14} />
+          </button>
+        )}
       </div>
-      <span className="thumb-label">第 {pageNumber} 頁</span>
-    </button>
+    </div>
   );
 };
 
@@ -129,9 +185,17 @@ export const PageThumbnailsModal: React.FC<PageThumbnailsModalProps> = ({
   allAnnotations,
   onSelectPage,
   onInsertBlankPage,
+  onMovePage,
   onClose,
 }) => {
   const [jumpInput, setJumpInput] = useState<string>(String(currentPage));
+  const [dragFromPage, setDragFromPage] = useState<number | null>(null);
+  const [dragOverPage, setDragOverPage] = useState<number | null>(null);
+  const [isBusy, setIsBusy] = useState<boolean>(false);
+
+  useEffect(() => {
+    setJumpInput(String(currentPage));
+  }, [currentPage]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -153,6 +217,16 @@ export const PageThumbnailsModal: React.FC<PageThumbnailsModalProps> = ({
     }
   };
 
+  const triggerMove = async (fromPage: number, toPage: number) => {
+    if (isBusy || fromPage === toPage) return;
+    setIsBusy(true);
+    try {
+      await onMovePage(fromPage, toPage);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const pages = Array.from({ length: numPages }, (_, i) => i + 1);
 
   return (
@@ -168,7 +242,7 @@ export const PageThumbnailsModal: React.FC<PageThumbnailsModalProps> = ({
         <div className="thumbs-header">
           <div className="thumbs-title-group">
             <h2>頁面總覽</h2>
-            <span className="thumbs-count">共 {numPages} 頁</span>
+            <span className="thumbs-count">共 {numPages} 頁（可點 ← / → 或拖曳調序）</span>
           </div>
 
           <form className="thumbs-jump-form" onSubmit={handleJumpSubmit}>
@@ -216,11 +290,33 @@ export const PageThumbnailsModal: React.FC<PageThumbnailsModalProps> = ({
               key={p}
               pdfDoc={pdfDoc}
               pageNumber={p}
+              numPages={numPages}
               isActive={p === currentPage}
+              isDragTarget={dragOverPage === p && dragFromPage !== p}
+              isBusy={isBusy}
               annotations={allAnnotations[p] ?? []}
               onSelect={() => {
                 onSelectPage(p);
                 onClose();
+              }}
+              onMoveLeft={() => void triggerMove(p, p - 1)}
+              onMoveRight={() => void triggerMove(p, p + 1)}
+              onDragStart={() => setDragFromPage(p)}
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (dragOverPage !== p) setDragOverPage(p);
+              }}
+              onDrop={() => {
+                const from = dragFromPage;
+                setDragFromPage(null);
+                setDragOverPage(null);
+                if (from !== null && from !== p) {
+                  void triggerMove(from, p);
+                }
+              }}
+              onDragEnd={() => {
+                setDragFromPage(null);
+                setDragOverPage(null);
               }}
             />
           ))}

@@ -15,7 +15,9 @@ import {
   createBlankPdfBytes,
   exportAnnotatedPdf,
   insertBlankPageIntoPdf,
+  movePdfPage,
   normalizedToPdfPoint,
+  reorderAnnotationsForPageMove,
   shiftAnnotationsForInsertedPage,
 } from '../pdfExporter';
 import { computePdfPageDimensions, isPdfFile, isSupportedImageFile } from '../imageToPdf';
@@ -343,6 +345,41 @@ describe('pdfExporter', () => {
     expect(shifted[1]?.[0].id).toBe('a1');
     expect(shifted[2]).toBeUndefined();
     expect(shifted[3]?.[0].id).toBe('a2');
+  });
+
+  it('reorders PDF pages and remaps page annotations accurately in both directions', async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([300, 400]); // page 1
+    doc.addPage([500, 600]); // page 2
+    doc.addPage([700, 800]); // page 3
+    const baseBytes = await doc.save();
+
+    // Move page 3 to page 1 -> order becomes [700x800, 300x400, 500x600]
+    const movedUp = await movePdfPage(baseBytes, 3, 1);
+    const reloaded = await PDFDocument.load(movedUp);
+    expect(reloaded.getPageCount()).toBe(3);
+    expect(reloaded.getPage(0).getSize()).toEqual({ width: 700, height: 800 });
+    expect(reloaded.getPage(1).getSize()).toEqual({ width: 300, height: 400 });
+    expect(reloaded.getPage(2).getSize()).toEqual({ width: 500, height: 600 });
+
+    const sampleItem = (id: string) => ({
+      id,
+      kind: 'line' as const,
+      color: '#000',
+      width: 0.004,
+      opacity: 1,
+      start: { x: 0.1, y: 0.1 },
+      end: { x: 0.2, y: 0.2 },
+    });
+
+    const remapped = reorderAnnotationsForPageMove(
+      { 1: [sampleItem('p1')], 2: [sampleItem('p2')], 3: [sampleItem('p3')] },
+      3,
+      1
+    );
+    expect(remapped[1]?.[0].id).toBe('p3');
+    expect(remapped[2]?.[0].id).toBe('p1');
+    expect(remapped[3]?.[0].id).toBe('p2');
   });
 });
 

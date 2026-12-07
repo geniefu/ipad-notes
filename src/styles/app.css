@@ -825,13 +825,12 @@ body,
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   padding: 8px;
   border: 2px solid transparent;
   border-radius: 12px;
   background: #ffffff;
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
-  cursor: pointer;
   transition: transform 0.12s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
@@ -843,6 +842,53 @@ body,
 .thumb-card.active {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+.thumb-card.drag-target {
+  border-color: var(--accent);
+  border-style: dashed;
+  background: #eff6ff;
+}
+
+.thumb-preview-btn {
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.thumb-footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.thumb-move-btn {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #f8fafc;
+  color: var(--text-main);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.thumb-move-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+.thumb-move-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
 }
 
 .thumb-preview-box {

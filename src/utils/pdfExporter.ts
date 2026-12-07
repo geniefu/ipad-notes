@@ -191,6 +191,72 @@ export function shiftAnnotationsForInsertedPage(
   return next;
 }
 
+/**
+ * Remap a 1-based page number when the page at `fromPage` is moved to `toPage`.
+ */
+export function remapPageNumberAfterMove(
+  page: number,
+  fromPage: number,
+  toPage: number
+): number {
+  if (fromPage === toPage) return page;
+  if (page === fromPage) return toPage;
+  if (fromPage < toPage && page > fromPage && page <= toPage) {
+    return page - 1;
+  }
+  if (toPage < fromPage && page >= toPage && page < fromPage) {
+    return page + 1;
+  }
+  return page;
+}
+
+/**
+ * Remap all page annotation buckets when `fromPage` is moved to `toPage` (1-based).
+ */
+export function reorderAnnotationsForPageMove(
+  annotations: DocumentAnnotations,
+  fromPage: number,
+  toPage: number
+): DocumentAnnotations {
+  if (fromPage === toPage) return annotations;
+  const next: DocumentAnnotations = {};
+  for (const [key, items] of Object.entries(annotations)) {
+    const mapped = remapPageNumberAfterMove(Number(key), fromPage, toPage);
+    next[mapped] = items;
+  }
+  return next;
+}
+
+/**
+ * Reorder pages inside a PDF binary by moving `fromPageNumber` to `toPageNumber` (1-based).
+ */
+export async function movePdfPage(
+  originalPdfBytes: Uint8Array,
+  fromPageNumber: number,
+  toPageNumber: number
+): Promise<Uint8Array> {
+  const srcDoc = await PDFDocument.load(originalPdfBytes, {
+    ignoreEncryption: true,
+  });
+  const count = srcDoc.getPageCount();
+  const fromIdx = Math.min(Math.max(0, fromPageNumber - 1), count - 1);
+  const toIdx = Math.min(Math.max(0, toPageNumber - 1), count - 1);
+  if (fromIdx === toIdx || count <= 1) {
+    return originalPdfBytes;
+  }
+
+  const order = Array.from({ length: count }, (_, i) => i);
+  const [moved] = order.splice(fromIdx, 1);
+  order.splice(toIdx, 0, moved);
+
+  const outDoc = await PDFDocument.create();
+  const copiedPages = await outDoc.copyPages(srcDoc, order);
+  for (const p of copiedPages) {
+    outDoc.addPage(p);
+  }
+  return outDoc.save();
+}
+
 function drawItemOnPdfPage(
   page: ReturnType<PDFDocument['getPages']>[number],
   item: AnnotationItem,

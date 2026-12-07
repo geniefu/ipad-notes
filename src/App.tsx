@@ -22,6 +22,9 @@ import {
   createBlankPdfBytes,
   exportAnnotatedPdf,
   insertBlankPageIntoPdf,
+  movePdfPage,
+  remapPageNumberAfterMove,
+  reorderAnnotationsForPageMove,
   shareOrDownloadPdfBytes,
   shiftAnnotationsForInsertedPage,
 } from './utils/pdfExporter';
@@ -416,6 +419,44 @@ export default function App() {
     }
   }, [originalBytes, pageNumber, showToast]);
 
+  const handleMovePage = useCallback(
+    async (fromPage: number, toPage: number) => {
+      if (!originalBytes || fromPage === toPage) return;
+      try {
+        const updatedBytes = await movePdfPage(originalBytes, fromPage, toPage);
+        const loadingTask = pdfjsLib.getDocument({ data: updatedBytes.slice() });
+        const reloadedDoc = await loadingTask.promise;
+
+        setPdfDoc((prev) => {
+          prev?.destroy();
+          return reloadedDoc;
+        });
+        setOriginalBytes(updatedBytes);
+        setNumPages(reloadedDoc.numPages);
+        setAnnotations((prev) => reorderAnnotationsForPageMove(prev, fromPage, toPage));
+        setUndoStack((stack) =>
+          stack.map((entry) => ({
+            ...entry,
+            page: remapPageNumberAfterMove(entry.page, fromPage, toPage),
+          }))
+        );
+        setRedoStack((stack) =>
+          stack.map((entry) => ({
+            ...entry,
+            page: remapPageNumberAfterMove(entry.page, fromPage, toPage),
+          }))
+        );
+        setSelectedId(null);
+        setPageNumber((cur) => remapPageNumberAfterMove(cur, fromPage, toPage));
+        showToast(`已將第 ${fromPage} 頁移至第 ${toPage} 頁`);
+      } catch (err) {
+        console.error(err);
+        showToast('調整頁面順序失敗，請重試');
+      }
+    },
+    [originalBytes, showToast]
+  );
+
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
     if (files.length > 0) {
@@ -690,6 +731,7 @@ export default function App() {
         onEraseAnnotations={handleEraseAnnotations}
         onPageChange={setPageNumber}
         onInsertBlankPage={() => void handleInsertBlankPage()}
+        onMovePage={handleMovePage}
         onCreateBlankNotebook={() => void handleCreateBlankNotebook()}
         onOpenFileClick={() => fileInputRef.current?.click()}
         onResetZoomRequestRef={resetZoomRef}

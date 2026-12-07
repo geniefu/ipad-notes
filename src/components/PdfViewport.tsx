@@ -65,6 +65,7 @@ interface PdfViewportProps {
   onEraseAnnotations: (ids: string[]) => void;
   onPageChange: (nextPage: number) => void;
   onInsertBlankPage: () => void;
+  onMovePage: (fromPage: number, toPage: number) => Promise<void>;
   onCreateBlankNotebook: () => void;
   onOpenFileClick: () => void;
   onResetZoomRequestRef: React.MutableRefObject<(() => void) | null>;
@@ -118,6 +119,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   onEraseAnnotations,
   onPageChange,
   onInsertBlankPage,
+  onMovePage,
   onCreateBlankNotebook,
   onOpenFileClick,
   onResetZoomRequestRef,
@@ -290,9 +292,11 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     return () => window.clearTimeout(timer);
   }, [viewport.scale]);
 
-  // Close thumbnails modal when document changes
+  // Close thumbnails modal only when switching to a brand-new document (cleared to null)
   useEffect(() => {
-    setShowThumbnails(false);
+    if (!pdfDoc) {
+      setShowThumbnails(false);
+    }
   }, [pdfDoc]);
 
   // Re-render committed annotations canvas (excluding items currently hidden mid-erase)
@@ -1240,6 +1244,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
           allAnnotations={allAnnotations}
           onSelectPage={onPageChange}
           onInsertBlankPage={onInsertBlankPage}
+          onMovePage={onMovePage}
           onClose={() => setShowThumbnails(false)}
         />
       )}
