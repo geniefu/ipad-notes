@@ -95,6 +95,14 @@ const EXTRA_TOOLS: { id: ToolType; label: string; desc: string; icon: React.Reac
   { id: 'pan', label: '手掌移動', desc: '單指拖曳移動頁面', icon: <Hand size={17} /> },
 ];
 
+const QUICK_COLORS = [
+  { name: '紅色', value: '#ef4444' },
+  { name: '藍色', value: '#2563eb' },
+  { name: '橘色', value: '#f97316' },
+  { name: '紫色', value: '#9333ea' },
+  { name: '黃色', value: '#facc15' },
+] as const;
+
 export const Toolbar: React.FC<ToolbarProps> = ({
   hasDocument,
   fileName,
@@ -203,11 +211,84 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     tool === 'rect' || (isEditingSelected && selectedItem.kind === 'rect');
 
   if (collapsed && hasDocument) {
+    const handleQuickColor = (hex: string) => {
+      if (tool !== 'pen' && tool !== 'highlighter') {
+        onSelectTool('pen');
+      }
+      onSelectColor(hex);
+    };
+
     return (
-      <div className="toolbar-collapsed-pill">
-        <button type="button" className="icon-btn" onClick={onToggleCollapsed} title="展開工具列">
-          <ChevronDown size={18} />
-          <span className="pill-label">展開工具</span>
+      <div
+        className="toolbar-collapsed-pill"
+        onPointerDown={(e) => e.stopPropagation()}
+        aria-label="全螢幕快速工具列"
+      >
+        <div className="quick-group">
+          <button
+            type="button"
+            className={`quick-tool-btn ${tool === 'pen' ? 'active' : ''}`}
+            onClick={() => onSelectTool('pen')}
+            title="原子筆"
+            aria-label="原子筆"
+            aria-pressed={tool === 'pen'}
+          >
+            <Pen size={16} />
+          </button>
+          <button
+            type="button"
+            className={`quick-tool-btn ${tool === 'highlighter' ? 'active' : ''}`}
+            onClick={() => onSelectTool('highlighter')}
+            title="螢光筆"
+            aria-label="螢光筆"
+            aria-pressed={tool === 'highlighter'}
+          >
+            <Highlighter size={16} />
+          </button>
+          <button
+            type="button"
+            className={`quick-tool-btn ${tool === 'laser' ? 'active' : ''}`}
+            onClick={() => onSelectTool('laser')}
+            title="鐳射筆"
+            aria-label="鐳射筆"
+            aria-pressed={tool === 'laser'}
+          >
+            <Sparkles size={16} />
+          </button>
+        </div>
+
+        <span className="quick-divider" />
+
+        <div className="quick-group" aria-label="快速顏色">
+          {QUICK_COLORS.map((c) => {
+            const isSelected =
+              (tool === 'pen' || tool === 'highlighter') &&
+              color.toLowerCase() === c.value.toLowerCase();
+            return (
+              <button
+                key={c.value}
+                type="button"
+                className={`color-dot quick-color-dot ${isSelected ? 'selected' : ''}`}
+                style={{ backgroundColor: c.value }}
+                onClick={() => handleQuickColor(c.value)}
+                title={c.name}
+                aria-label={c.name}
+              />
+            );
+          })}
+        </div>
+
+        <span className="quick-divider" />
+
+        <button
+          type="button"
+          className="quick-expand-btn"
+          onClick={onToggleCollapsed}
+          title="展開完整工具列"
+          aria-label="展開完整工具列"
+        >
+          <ChevronDown size={16} />
+          <span className="pill-label">展開</span>
         </button>
       </div>
     );

@@ -472,26 +472,95 @@ body,
 
 .toolbar-collapsed-pill {
   position: fixed;
-  top: calc(env(safe-area-inset-top, 0px) + 12px);
-  right: 16px;
+  top: calc(env(safe-area-inset-top, 0px) + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 20px);
   z-index: 40;
-  background: var(--surface);
-  backdrop-filter: blur(14px);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--border);
   border-radius: 999px;
-  box-shadow: var(--shadow-sm);
-  padding: 2px 8px 2px 4px;
+  box-shadow: var(--shadow-lg);
+  padding: 5px 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.toolbar-collapsed-pill .icon-btn {
-  width: auto;
-  padding: 0 8px;
-  gap: 4px;
+.toolbar-collapsed-pill::-webkit-scrollbar {
+  display: none;
+}
+
+.quick-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.quick-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.quick-tool-btn {
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-main);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.quick-tool-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.quick-tool-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(37, 99, 235, 0.3);
+}
+
+.quick-color-dot {
+  width: 22px;
+  height: 22px;
+}
+
+.quick-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 32px;
+  padding: 0 10px 0 8px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-main);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease;
+}
+
+.quick-expand-btn:hover {
+  background: rgba(15, 23, 42, 0.12);
 }
 
 .pill-label {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 /* Viewport stage */
