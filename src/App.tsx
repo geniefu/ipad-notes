@@ -417,6 +417,14 @@ export default function App() {
     []
   );
 
+  // Safely trigger native file picker after resetting input value
+  const openFilePicker = useCallback(() => {
+    const input = fileInputRef.current;
+    if (!input) return;
+    input.value = '';
+    input.click();
+  }, []);
+
   // Load a .pdfnote project, a PDF file, or convert 1+ image files into a multi-page PDF
   const loadFiles = useCallback(
     async (fileList: File[]) => {
@@ -425,6 +433,7 @@ export default function App() {
       const firstProject = fileList.find((f) => isProjectFile(f));
       if (firstProject) {
         try {
+          showToast('正在載入可編輯筆記…');
           const buffer = await firstProject.arrayBuffer();
           const decoded = decodeProjectFile(new Uint8Array(buffer));
           await loadPdfBytes(
@@ -444,11 +453,14 @@ export default function App() {
       const firstPdf = fileList.find((f) => isPdfFile(f));
       if (firstPdf) {
         try {
+          showToast('正在載入 PDF…');
           const buffer = await firstPdf.arrayBuffer();
           await loadPdfBytes(new Uint8Array(buffer), firstPdf.name, firstPdf.size);
+          setToast(null);
         } catch (err) {
           console.error(err);
-          showToast('無法讀取此 PDF 檔案，請確認檔案未損毀');
+          const msg = err instanceof Error ? err.message : '';
+          showToast(msg ? `無法讀取此 PDF：${msg.slice(0, 48)}` : '無法讀取此 PDF 檔案，請確認檔案未損毀');
         }
         return;
       }
@@ -456,9 +468,7 @@ export default function App() {
       const imageFiles = fileList.filter((f) => isSupportedImageFile(f));
       if (imageFiles.length > 0) {
         try {
-          if (imageFiles.length > 1) {
-            showToast(`正在載入 ${imageFiles.length} 張圖片…`);
-          }
+          showToast(imageFiles.length > 1 ? `正在載入 ${imageFiles.length} 張圖片…` : '正在載入圖片…');
           const pdfBytes = await imagesToPdfBytes(imageFiles);
           const firstBase = imageFiles[0].name.replace(/\.[^.]+$/, '') || '圖片筆記';
           const displayName =
@@ -468,12 +478,36 @@ export default function App() {
           await loadPdfBytes(pdfBytes, displayName, pdfBytes.byteLength);
           if (imageFiles.length > 1) {
             showToast(`已載入 ${imageFiles.length} 張圖片，可翻頁畫記並存成 PDF`);
+          } else {
+            setToast(null);
           }
         } catch (err) {
           console.error(err);
           showToast('無法讀取圖片檔案，請確認圖片格式是否受支援');
         }
         return;
+      }
+
+      // Fallback: inspect file header magic bytes (handles iOS/cloud files missing .pdf or .pdfnote extension)
+      const firstFile = fileList[0];
+      try {
+        const buffer = await firstFile.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const header = new TextDecoder().decode(bytes.subarray(0, 8));
+        if (header.startsWith('PDFNOTE1')) {
+          const decoded = decodeProjectFile(bytes);
+          await loadPdfBytes(decoded.pdfBytes, decoded.fileName, firstFile.size, decoded.annotations);
+          showToast('已載入可編輯筆記，所有物件皆可重新修改');
+          return;
+        }
+        if (header.startsWith('%PDF-')) {
+          showToast('正在載入 PDF…');
+          await loadPdfBytes(bytes, firstFile.name || 'document.pdf', firstFile.size);
+          setToast(null);
+          return;
+        }
+      } catch (err) {
+        console.error(err);
       }
 
       showToast('請選擇 PDF、圖片或 .pdfnote 可編輯檔');
@@ -565,11 +599,13 @@ export default function App() {
   );
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files ? Array.from(e.target.files) : [];
+    const inputEl = e.target;
+    const files = inputEl.files ? Array.from(inputEl.files) : [];
     if (files.length > 0) {
-      void loadFiles(files);
+      void loadFiles(files).finally(() => {
+        inputEl.value = '';
+      });
     }
-    e.target.value = '';
   };
 
   const handleAddAnnotation = useCallback(
@@ -839,7 +875,7 @@ export default function App() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onClearPage={handleClearPage}
-        onOpenFile={() => fileInputRef.current?.click()}
+        onOpenFile={openFilePicker}
         onSavePdf={() => void handleSavePdf()}
         onSaveProject={() => void handleSaveProject()}
         onCloseFile={handleCloseFile}
@@ -879,7 +915,7 @@ export default function App() {
         onInsertBlankPage={() => void handleInsertBlankPage()}
         onMovePage={handleMovePage}
         onCreateBlankNotebook={() => void handleCreateBlankNotebook()}
-        onOpenFileClick={() => fileInputRef.current?.click()}
+        onOpenFileClick={openFilePicker}
         onResetZoomRequestRef={resetZoomRef}
       />
 
