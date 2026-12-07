@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { PageSize } from '../types/annotation';
 
-export const MAX_CANVAS_DIM = 3600;
+export const MAX_CANVAS_DIM = 3840;
 
 interface UsePdfPageRendererOptions {
   pdfDoc: PDFDocumentProxy | null;
@@ -96,7 +96,7 @@ export function usePdfPageRenderer({
       }
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-      const qualityMult = Math.min(2.5, Math.max(1, settledScale));
+      const qualityMult = Math.min(3.2, Math.max(1, settledScale));
       let renderPixelW = Math.round(nextBaseW * qualityMult * dpr);
       let renderPixelH = Math.round(nextBaseH * qualityMult * dpr);
 

@@ -151,7 +151,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
   return (
     <header className="toolbar-shell">
-      <div className="toolbar-main">
+      <div className="toolbar-main-row">
+        <div className="toolbar-main">
         {/* File actions */}
         <div className="toolbar-group">
           <button type="button" className="tool-btn" onClick={onOpenFile} title="開啟 PDF">
@@ -267,18 +268,23 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 <Wand2 size={16} />
                 <span className="btn-text">{pencilOnly ? '僅筆寫' : '筆+手'}</span>
               </button>
-
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={onToggleCollapsed}
-                title="收合工具列"
-                aria-label="收合工具列"
-              >
-                <ChevronUp size={18} />
-              </button>
             </div>
           </>
+        )}
+        </div>
+
+        {hasDocument && (
+          <div className="toolbar-collapse-pin">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onToggleCollapsed}
+              title="收合工具列"
+              aria-label="收合工具列"
+            >
+              <ChevronUp size={18} />
+            </button>
+          </div>
         )}
       </div>
 

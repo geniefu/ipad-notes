@@ -60,13 +60,30 @@ body,
   box-shadow: var(--shadow-sm);
 }
 
+.toolbar-main-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
 .toolbar-main {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
   overflow-x: auto;
   scrollbar-width: none;
+}
+
+.toolbar-collapse-pin {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 8px 0 6px;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
 }
 
 .toolbar-main::-webkit-scrollbar {
