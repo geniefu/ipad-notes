@@ -117,6 +117,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onDeleteSelected,
 }) => {
   const isEditingSelected = hasDocument && tool === 'select' && selectedItem !== null;
+  const showSelectHintBar = hasDocument && tool === 'select' && selectedItem === null;
   const showColorAndWidth =
     hasDocument &&
     (isEditingSelected ||
@@ -280,6 +281,15 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           </>
         )}
       </div>
+
+      {showSelectHintBar && (
+        <div className="toolbar-sub toolbar-sub-hint">
+          <span className="select-hint-text">
+            點選物件可移動、縮放、旋轉或調整方向；長按實心色塊 2 秒可移除遮罩
+          </span>
+          {fileName && <span className="file-badge" title={fileName}>{fileName}</span>}
+        </div>
+      )}
 
       {/* Contextual sub-bar: colors, stroke width, rectangle outline/fill & selected item actions */}
       {showColorAndWidth && (

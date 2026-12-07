@@ -380,6 +380,50 @@ export function drawSelectionOverlay(
 }
 
 /**
+ * Draw a crisp circular 2-second countdown ring when long-pressing a solid cover rectangle.
+ */
+export function drawLongPressProgress(
+  ctx: CanvasRenderingContext2D,
+  nx: number,
+  ny: number,
+  progress: number,
+  basePageSize: PageSize,
+  viewportScale: number,
+  canvasWidth: number,
+  canvasHeight: number
+): void {
+  const scaleX = canvasWidth / Math.max(1, basePageSize.width);
+  const uiUnit = scaleX / Math.max(0.5, viewportScale);
+  const cx = nx * canvasWidth;
+  const cy = ny * canvasHeight;
+  const radius = 22 * uiUnit;
+  const clamped = Math.min(1, Math.max(0, progress));
+
+  ctx.save();
+  // Dark translucent backing disc
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius + 4 * uiUnit, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+  ctx.fill();
+
+  // Track ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.lineWidth = 3.5 * uiUnit;
+  ctx.stroke();
+
+  // Active progress arc (starts at 12 o'clock)
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * clamped);
+  ctx.strokeStyle = '#ef4444';
+  ctx.lineWidth = 4 * uiUnit;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
  * Draw glowing fading laser pointer trail. Returns true if any points are still alive.
  */
 export function drawLaserTrail(

@@ -198,10 +198,17 @@ body,
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 44px;
   padding: 6px 14px 8px;
   border-top: 1px solid rgba(15, 23, 42, 0.06);
   overflow-x: auto;
   scrollbar-width: none;
+}
+
+.select-hint-text {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .toolbar-sub::-webkit-scrollbar {
