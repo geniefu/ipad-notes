@@ -176,7 +176,7 @@ export function hitTestAnnotation(
     return dist <= threshold;
   }
 
-  if (item.kind === 'rect') {
+  if (item.kind === 'rect' || item.kind === 'image') {
     const x1 = Math.min(item.start.x, item.end.x) * pageSize.width;
     const x2 = Math.max(item.start.x, item.end.x) * pageSize.width;
     const y1 = Math.min(item.start.y, item.end.y) * pageSize.height;
@@ -184,7 +184,7 @@ export function hitTestAnnotation(
     const cx = (x1 + x2) / 2;
     const cy = (y1 + y2) / 2;
 
-    // Transform test point into the rectangle's unrotated local space
+    // Transform test point into the box's unrotated local space
     const rot = item.rotation ?? 0;
     let localX = px;
     let localY = py;
@@ -197,7 +197,7 @@ export function hitTestAnnotation(
       localY = cy + dx * sin + dy * cos;
     }
 
-    if (item.fillMode !== 'outline') {
+    if (item.kind === 'image' || item.fillMode !== 'outline') {
       return (
         localX >= x1 - eraserRadiusPx &&
         localX <= x2 + eraserRadiusPx &&
@@ -305,7 +305,7 @@ export function getSelectionBoxMetrics(
   item: AnnotationItem,
   pageSize: PageSize
 ): SelectionBoxMetrics {
-  if (item.kind === 'rect') {
+  if (item.kind === 'rect' || item.kind === 'image') {
     const x1 = Math.min(item.start.x, item.end.x) * pageSize.width;
     const x2 = Math.max(item.start.x, item.end.x) * pageSize.width;
     const y1 = Math.min(item.start.y, item.end.y) * pageSize.height;
@@ -524,7 +524,12 @@ export function translateAnnotation(
     };
   }
 
-  if (item.kind === 'line' || item.kind === 'arrow' || item.kind === 'rect') {
+  if (
+    item.kind === 'line' ||
+    item.kind === 'arrow' ||
+    item.kind === 'rect' ||
+    item.kind === 'image'
+  ) {
     const startPt = item.start;
     const endPt = item.end;
     const minX = Math.min(startPt.x, endPt.x);
@@ -552,7 +557,7 @@ export function rotateAnnotation(
   deltaRad: number,
   pageSize: PageSize
 ): AnnotationItem {
-  if (item.kind === 'rect') {
+  if (item.kind === 'rect' || item.kind === 'image') {
     return {
       ...item,
       rotation: (item.rotation ?? 0) + deltaRad,
@@ -643,7 +648,7 @@ export function resizeAnnotationByCorner(
     rot
   );
 
-  if (original.kind === 'rect') {
+  if (original.kind === 'rect' || original.kind === 'image') {
     return {
       ...original,
       start: {

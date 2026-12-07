@@ -1,5 +1,6 @@
 import type {
   AnnotationItem,
+  ImageAnnotation,
   LaserPoint,
   LineAnnotation,
   PageSize,
@@ -10,11 +11,33 @@ import { getSelectionBoxMetrics } from './geometry';
 
 export const LASER_TTL_MS = 1200;
 
+const imageElementCache = new Map<string, HTMLImageElement>();
+
+export function getCachedImage(
+  dataUrl: string,
+  onLoaded?: () => void
+): HTMLImageElement | null {
+  let img = imageElementCache.get(dataUrl);
+  if (!img) {
+    img = new Image();
+    img.src = dataUrl;
+    imageElementCache.set(dataUrl, img);
+  }
+  if (img.complete && img.naturalWidth > 0) {
+    return img;
+  }
+  if (onLoaded) {
+    img.addEventListener('load', onLoaded, { once: true });
+  }
+  return null;
+}
+
 export function drawAnnotation(
   ctx: CanvasRenderingContext2D,
   item: AnnotationItem,
   width: number,
-  height: number
+  height: number,
+  onImageLoaded?: () => void
 ): void {
   ctx.save();
   if (item.kind === 'pen' || item.kind === 'highlighter') {
@@ -23,6 +46,8 @@ export function drawAnnotation(
     drawLineOrArrow(ctx, item, width, height);
   } else if (item.kind === 'rect') {
     drawRect(ctx, item, width, height);
+  } else if (item.kind === 'image') {
+    drawImageAnnotation(ctx, item, width, height, onImageLoaded);
   }
   ctx.restore();
 }
@@ -31,11 +56,12 @@ export function drawAllAnnotations(
   ctx: CanvasRenderingContext2D,
   items: AnnotationItem[],
   width: number,
-  height: number
+  height: number,
+  onImageLoaded?: () => void
 ): void {
   ctx.clearRect(0, 0, width, height);
   for (const item of items) {
-    drawAnnotation(ctx, item, width, height);
+    drawAnnotation(ctx, item, width, height, onImageLoaded);
   }
 }
 
@@ -265,6 +291,39 @@ function drawRect(
     ctx.lineJoin = 'miter';
     ctx.globalAlpha = 1;
     ctx.strokeRect(x, y, w, h);
+  }
+  ctx.restore();
+}
+
+function drawImageAnnotation(
+  ctx: CanvasRenderingContext2D,
+  item: ImageAnnotation,
+  width: number,
+  height: number,
+  onImageLoaded?: () => void
+): void {
+  const x = Math.min(item.start.x, item.end.x) * width;
+  const y = Math.min(item.start.y, item.end.y) * height;
+  const w = Math.abs(item.end.x - item.start.x) * width;
+  const h = Math.abs(item.end.y - item.start.y) * height;
+  const rot = item.rotation ?? 0;
+
+  ctx.save();
+  if (rot !== 0) {
+    ctx.translate(x + w / 2, y + h / 2);
+    ctx.rotate(rot);
+    ctx.translate(-(x + w / 2), -(y + h / 2));
+  }
+
+  const img = getCachedImage(item.dataUrl, onImageLoaded);
+  if (img) {
+    ctx.drawImage(img, x, y, w, h);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
+    ctx.lineWidth = Math.max(1, width * 0.001);
+    ctx.strokeRect(x, y, w, h);
+  } else {
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.7)';
+    ctx.fillRect(x, y, w, h);
   }
   ctx.restore();
 }

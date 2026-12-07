@@ -9,6 +9,7 @@ import {
   STROKE_WIDTH_PRESETS,
   type AnnotationItem,
   type DocumentAnnotations,
+  type ImageAnnotation,
   type PageSize,
   type RectFillMode,
   type ToolType,
@@ -35,7 +36,13 @@ import {
   isProjectFile,
   shareOrDownloadProjectBytes,
 } from './utils/projectFile';
-import { MAX_ZOOM, MIN_ZOOM, clamp, rotateAnnotation } from './utils/geometry';
+import {
+  MAX_ZOOM,
+  MIN_ZOOM,
+  clamp,
+  rotateAnnotation,
+  translateAnnotation,
+} from './utils/geometry';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
 
@@ -54,6 +61,14 @@ interface UserPrefs {
   rectFillMode: RectFillMode;
   lockSquare: boolean;
   pencilOnly: boolean;
+}
+
+type ClipboardPayload =
+  | { kind: 'snip'; dataUrl: string; widthNorm: number; heightNorm: number; aspectRatio: number }
+  | { kind: 'item'; item: AnnotationItem };
+
+function makeAnnotationId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 const PREFS_STORAGE_KEY = 'ipad-pdf-notes:prefs:v1';
@@ -160,6 +175,8 @@ export default function App() {
 
   const [annotations, setAnnotations] = useState<DocumentAnnotations>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [clipboard, setClipboard] = useState<ClipboardPayload | null>(null);
+  const pasteOffsetCountRef = useRef<number>(0);
   const [undoStack, setUndoStack] = useState<HistoryEntry[]>([]);
   const [redoStack, setRedoStack] = useState<HistoryEntry[]>([]);
 
@@ -237,7 +254,7 @@ export default function App() {
 
   const handleSelectColor = useCallback(
     (nextColor: string) => {
-      if (selectedItem) {
+      if (selectedItem && selectedItem.kind !== 'image') {
         handleUpdateAnnotation({ ...selectedItem, color: nextColor });
         return;
       }
@@ -252,7 +269,7 @@ export default function App() {
 
   const handleSelectWidth = useCallback(
     (nextWidth: number) => {
-      if (selectedItem) {
+      if (selectedItem && selectedItem.kind !== 'image') {
         const appliedWidth =
           selectedItem.kind === 'highlighter' ? nextWidth * 3.6 : nextWidth;
         handleUpdateAnnotation({ ...selectedItem, width: appliedWidth });
@@ -295,6 +312,66 @@ export default function App() {
     commitPageChange(pageNumber, (cur) => cur.filter((item) => item.id !== selectedId));
     setSelectedId(null);
   }, [selectedId, pageNumber, commitPageChange]);
+
+  const handleCopySelected = useCallback(() => {
+    if (!selectedItem) return;
+    setClipboard({ kind: 'item', item: selectedItem });
+    pasteOffsetCountRef.current = 0;
+    showToast('已複製物件，可切換到其他頁點「貼上」');
+  }, [selectedItem, showToast]);
+
+  const handleSnipCapture = useCallback(
+    (payload: { dataUrl: string; widthNorm: number; heightNorm: number; aspectRatio: number }) => {
+      setClipboard({ kind: 'snip', ...payload });
+      pasteOffsetCountRef.current = 0;
+      showToast('已截圖並複製！可在目前頁或其他頁點「貼上」');
+    },
+    [showToast]
+  );
+
+  const handlePasteClipboard = useCallback(() => {
+    if (!clipboard || !pdfDoc) return;
+    const step = (pasteOffsetCountRef.current % 5) * 0.025;
+    pasteOffsetCountRef.current += 1;
+
+    let pastedItem: AnnotationItem;
+    if (clipboard.kind === 'snip') {
+      const page = basePageSizeRef.current;
+      const pageW = Math.max(1, page.width);
+      const pageH = Math.max(1, page.height);
+      // Preserve exact captured visual aspect ratio even when pasting onto a page with different orientation
+      let wPx = clamp(clipboard.widthNorm, 0.12, 0.78) * pageW;
+      let hPx = wPx / Math.max(0.1, clipboard.aspectRatio);
+      if (hPx > pageH * 0.78) {
+        hPx = pageH * 0.78;
+        wPx = hPx * clipboard.aspectRatio;
+      }
+      const wNorm = clamp(wPx / pageW, 0.08, 0.9);
+      const hNorm = clamp(hPx / pageH, 0.08, 0.9);
+      const x1 = clamp(0.5 - wNorm / 2 + step, 0.02, 1 - wNorm - 0.02);
+      const y1 = clamp(0.5 - hNorm / 2 + step, 0.02, 1 - hNorm - 0.02);
+
+      const imgItem: ImageAnnotation = {
+        id: makeAnnotationId(),
+        kind: 'image',
+        dataUrl: clipboard.dataUrl,
+        start: { x: x1, y: y1 },
+        end: { x: x1 + wNorm, y: y1 + hNorm },
+      };
+      pastedItem = imgItem;
+    } else {
+      const cloned: AnnotationItem = {
+        ...clipboard.item,
+        id: makeAnnotationId(),
+      };
+      pastedItem = translateAnnotation(cloned, 0.03 + step, 0.03 + step);
+    }
+
+    commitPageChange(pageNumber, (cur) => [...cur, pastedItem]);
+    setTool('select');
+    setSelectedId(pastedItem.id);
+    showToast('已貼上，可拖曳調整位置、大小與旋轉');
+  }, [clipboard, pdfDoc, pageNumber, commitPageChange, showToast]);
 
   const handleSelectTool = useCallback((nextTool: ToolType) => {
     setTool(nextTool);
@@ -651,6 +728,16 @@ export default function App() {
         }
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && key === 'c' && selectedItem) {
+        e.preventDefault();
+        handleCopySelected();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && key === 'v' && clipboard && pdfDoc) {
+        e.preventDefault();
+        handlePasteClipboard();
+        return;
+      }
 
       if (!pdfDoc) return;
 
@@ -693,6 +780,10 @@ export default function App() {
     handleZoomStep,
     handleSelectTool,
     handleDeleteSelected,
+    handleCopySelected,
+    handlePasteClipboard,
+    selectedItem,
+    clipboard,
     selectedId,
     pageNumber,
     numPages,
@@ -753,6 +844,9 @@ export default function App() {
         onSaveProject={() => void handleSaveProject()}
         onCloseFile={handleCloseFile}
         selectedItem={selectedItem}
+        hasClipboard={clipboard !== null}
+        onCopySelected={handleCopySelected}
+        onPasteClipboard={handlePasteClipboard}
         onRotateSelected90={handleRotateSelected90}
         onFlipSelectedArrow={handleFlipSelectedArrow}
         onDeleteSelected={handleDeleteSelected}
@@ -779,6 +873,7 @@ export default function App() {
           basePageSizeRef.current = size;
         }}
         onAddAnnotation={handleAddAnnotation}
+        onSnipCapture={handleSnipCapture}
         onEraseAnnotations={handleEraseAnnotations}
         onPageChange={setPageNumber}
         onInsertBlankPage={() => void handleInsertBlankPage()}

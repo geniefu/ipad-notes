@@ -299,6 +299,15 @@ describe('pdfExporter', () => {
           end: { x: 0.45, y: 0.75 },
           rotation: Math.PI / 4,
         },
+        {
+          id: 'img1',
+          kind: 'image',
+          dataUrl:
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+          start: { x: 0.5, y: 0.5 },
+          end: { x: 0.75, y: 0.7 },
+          rotation: 0.25,
+        },
       ],
     };
 

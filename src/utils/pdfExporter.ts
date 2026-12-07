@@ -1,4 +1,4 @@
-import { LineCapStyle, PDFDocument, rgb } from 'pdf-lib';
+import { LineCapStyle, PDFDocument, degrees, rgb } from 'pdf-lib';
 import type { AnnotationItem, DocumentAnnotations } from '../types/annotation';
 import { getRotatedRectCornersNormalized, simplifyStrokePoints } from './geometry';
 
@@ -124,11 +124,23 @@ export async function exportAnnotatedPdf(
     const visualW = getVisualWidth(rawW, rawH, rotation);
 
     for (const item of items) {
-      drawItemOnPdfPage(page, item, rawW, rawH, offsetX, offsetY, visualW, rotation);
+      await drawItemOnPdfPage(pdfDoc, page, item, rawW, rawH, offsetX, offsetY, visualW, rotation);
     }
   }
 
   return pdfDoc.save();
+}
+
+function decodeDataUrl(dataUrl: string): { bytes: Uint8Array; isPng: boolean } | null {
+  const match = /^data:image\/(png|jpe?g);base64,(.+)$/i.exec(dataUrl);
+  if (!match) return null;
+  const isPng = match[1].toLowerCase() === 'png';
+  const binary = atob(match[2]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return { bytes, isPng };
 }
 
 /**
@@ -257,7 +269,8 @@ export async function movePdfPage(
   return outDoc.save();
 }
 
-function drawItemOnPdfPage(
+async function drawItemOnPdfPage(
+  pdfDoc: PDFDocument,
   page: ReturnType<PDFDocument['getPages']>[number],
   item: AnnotationItem,
   rawW: number,
@@ -266,7 +279,53 @@ function drawItemOnPdfPage(
   offsetY: number,
   visualW: number,
   rotation: number
-): void {
+): Promise<void> {
+  if (item.kind === 'image') {
+    const decoded = decodeDataUrl(item.dataUrl);
+    if (!decoded) return;
+
+    const embedded = decoded.isPng
+      ? await pdfDoc.embedPng(decoded.bytes)
+      : await pdfDoc.embedJpg(decoded.bytes);
+
+    const rotNorm = ((rotation % 360) + 360) % 360;
+    const visualH = rotNorm === 90 || rotNorm === 270 ? rawW : rawH;
+    const x1 = Math.min(item.start.x, item.end.x) * visualW;
+    const x2 = Math.max(item.start.x, item.end.x) * visualW;
+    const y1 = Math.min(item.start.y, item.end.y) * visualH;
+    const y2 = Math.max(item.start.y, item.end.y) * visualH;
+    const w = x2 - x1;
+    const h = y2 - y1;
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const rot = item.rotation ?? 0;
+
+    // Visual bottom-left corner (-w/2, +h/2) rotated clockwise by `rot` around center
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    const blVisX = cx + (-w / 2) * cos - (h / 2) * sin;
+    const blVisY = cy + (-w / 2) * sin + (h / 2) * cos;
+    const pdfOrigin = normalizedToPdfPoint(
+      blVisX / visualW,
+      blVisY / visualH,
+      rawW,
+      rawH,
+      rotation,
+      offsetX,
+      offsetY
+    );
+
+    const pdfDeg = (-rot * 180) / Math.PI + rotNorm;
+    page.drawImage(embedded, {
+      x: pdfOrigin.x,
+      y: pdfOrigin.y,
+      width: w,
+      height: h,
+      rotate: degrees(pdfDeg),
+    });
+    return;
+  }
+
   const color = hexToPdfRgb(item.color);
 
   if (item.kind === 'pen' || item.kind === 'highlighter') {

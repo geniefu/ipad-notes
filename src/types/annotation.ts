@@ -5,6 +5,7 @@ export type ToolType =
   | 'line'
   | 'arrow'
   | 'rect'
+  | 'snip'
   | 'laser'
   | 'eraser'
   | 'pan';
@@ -52,7 +53,22 @@ export interface RectAnnotation {
   rotation?: number;
 }
 
-export type AnnotationItem = StrokeAnnotation | LineAnnotation | RectAnnotation;
+export interface ImageAnnotation {
+  id: string;
+  kind: 'image';
+  /** Encoded image data URL (image/png or image/jpeg) */
+  dataUrl: string;
+  start: NormalizedPoint;
+  end: NormalizedPoint;
+  /** Clockwise rotation in radians around the image center in visual page space */
+  rotation?: number;
+}
+
+export type AnnotationItem =
+  | StrokeAnnotation
+  | LineAnnotation
+  | RectAnnotation
+  | ImageAnnotation;
 
 /** Map of 1-based page number -> list of annotations on that page */
 export type DocumentAnnotations = Record<number, AnnotationItem[]>;

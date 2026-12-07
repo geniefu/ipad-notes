@@ -62,6 +62,12 @@ interface PdfViewportProps {
   onUpdateAnnotation: (item: AnnotationItem) => void;
   onBasePageSizeChange?: (size: PageSize) => void;
   onAddAnnotation: (item: AnnotationItem) => void;
+  onSnipCapture: (payload: {
+    dataUrl: string;
+    widthNorm: number;
+    heightNorm: number;
+    aspectRatio: number;
+  }) => void;
   onEraseAnnotations: (ids: string[]) => void;
   onPageChange: (nextPage: number) => void;
   onInsertBlankPage: () => void;
@@ -116,6 +122,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   onUpdateAnnotation,
   onBasePageSizeChange,
   onAddAnnotation,
+  onSnipCapture,
   onEraseAnnotations,
   onPageChange,
   onInsertBlankPage,
@@ -138,6 +145,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   const [hiddenErasedIds, setHiddenErasedIds] = useState<Set<string>>(() => new Set());
   const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
   const [showThumbnails, setShowThumbnails] = useState<boolean>(false);
+  const [imageLoadTick, setImageLoadTick] = useState<number>(0);
 
   const { viewportRef, applyViewportDirect, commitViewportNow } = useViewportGestures({
     pdfDoc,
@@ -166,9 +174,11 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   const drawStateRef = useRef<{
     pointerId: number;
     pointerType: string;
-    mode: 'stroke' | 'shape' | 'eraser' | 'laser';
+    mode: 'stroke' | 'shape' | 'eraser' | 'laser' | 'snip';
     draftItem: AnnotationItem | null;
     renderedPointCount: number;
+    snipStart: NormalizedPoint | null;
+    snipEnd: NormalizedPoint | null;
     eraserPos: NormalizedPoint | null;
     erasedIds: Set<string>;
   } | null>(null);
@@ -316,8 +326,10 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
             (item) => !hiddenErasedIds.has(item.id) && item.id !== draggingItemId
           )
         : annotations;
-    drawAllAnnotations(ctx, visibleItems, pixelW, pixelH);
-  }, [annotations, basePageSize, settledScale, hiddenErasedIds, draggingItemId]);
+    drawAllAnnotations(ctx, visibleItems, pixelW, pixelH, () => {
+      setImageLoadTick((n) => n + 1);
+    });
+  }, [annotations, basePageSize, settledScale, hiddenErasedIds, draggingItemId, imageLoadTick]);
 
   // Match live overlay canvas resolution identically to annoCanvas so handles align pixel-perfectly
   const ensureLiveCanvasSize = useCallback(() => {
@@ -387,6 +399,21 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         canvas.width,
         canvas.height
       );
+    }
+
+    if (ds?.mode === 'snip' && ds.snipStart && ds.snipEnd) {
+      const x = Math.min(ds.snipStart.x, ds.snipEnd.x) * canvas.width;
+      const y = Math.min(ds.snipStart.y, ds.snipEnd.y) * canvas.height;
+      const w = Math.abs(ds.snipEnd.x - ds.snipStart.x) * canvas.width;
+      const h = Math.abs(ds.snipEnd.y - ds.snipStart.y) * canvas.height;
+      ctx.save();
+      ctx.fillStyle = 'rgba(22, 163, 74, 0.14)';
+      ctx.strokeStyle = '#16a34a';
+      ctx.lineWidth = Math.max(2, canvas.width * 0.0024);
+      ctx.setLineDash([8, 5]);
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.restore();
     }
 
     if (laserPointsRef.current.length > 0) {
@@ -619,7 +646,8 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       e.clientX <= pageRect.right &&
       e.clientY >= pageRect.top &&
       e.clientY <= pageRect.bottom &&
-      tool !== 'eraser'
+      tool !== 'eraser' &&
+      tool !== 'snip'
     ) {
       const lpPt = screenToNormalized(e.clientX, e.clientY, pageRect, e.pressure);
       startSolidRectLongPress(e.pointerId, e.clientX, e.clientY, lpPt);
@@ -715,6 +743,22 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       return;
     }
 
+    if (tool === 'snip') {
+      drawStateRef.current = {
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        mode: 'snip',
+        draftItem: null,
+        renderedPointCount: 0,
+        snipStart: pt,
+        snipEnd: pt,
+        eraserPos: null,
+        erasedIds: new Set(),
+      };
+      renderLiveOverlay();
+      return;
+    }
+
     if (tool === 'laser') {
       drawStateRef.current = {
         pointerId: e.pointerId,
@@ -722,6 +766,8 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         mode: 'laser',
         draftItem: null,
         renderedPointCount: 0,
+        snipStart: null,
+        snipEnd: null,
         eraserPos: null,
         erasedIds: new Set(),
       };
@@ -741,6 +787,8 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         mode: 'eraser',
         draftItem: null,
         renderedPointCount: 0,
+        snipStart: null,
+        snipEnd: null,
         eraserPos: pt,
         erasedIds: erasedSet,
       };
@@ -767,6 +815,8 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         mode: 'stroke',
         draftItem: draft,
         renderedPointCount: 0,
+        snipStart: null,
+        snipEnd: null,
         eraserPos: null,
         erasedIds: new Set(),
       };
@@ -801,6 +851,8 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         mode: 'shape',
         draftItem: draft,
         renderedPointCount: 0,
+        snipStart: null,
+        snipEnd: null,
         eraserPos: null,
         erasedIds: new Set(),
       };
@@ -824,6 +876,8 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         mode: 'shape',
         draftItem: draft,
         renderedPointCount: 0,
+        snipStart: null,
+        snipEnd: null,
         eraserPos: null,
         erasedIds: new Set(),
       };
@@ -955,6 +1009,12 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         ? nativeEv.getCoalescedEvents()
         : [nativeEv];
 
+    if (ds.mode === 'snip') {
+      ds.snipEnd = screenToNormalized(e.clientX, e.clientY, pageRect);
+      renderLiveOverlay();
+      return;
+    }
+
     if (ds.mode === 'laser') {
       const now = performance.now();
       for (const ev of events) {
@@ -1080,7 +1140,63 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     const ds = drawStateRef.current;
     if (!ds || ds.pointerId !== e.pointerId) return;
 
-    if (ds.mode === 'eraser') {
+    if (ds.mode === 'snip' && ds.snipStart && ds.snipEnd) {
+      const minX = Math.min(ds.snipStart.x, ds.snipEnd.x);
+      const maxX = Math.max(ds.snipStart.x, ds.snipEnd.x);
+      const minY = Math.min(ds.snipStart.y, ds.snipEnd.y);
+      const maxY = Math.max(ds.snipStart.y, ds.snipEnd.y);
+      const widthNorm = maxX - minX;
+      const heightNorm = maxY - minY;
+      const dxPx = widthNorm * basePageSize.width;
+      const dyPx = heightNorm * basePageSize.height;
+
+      if (dxPx > 12 && dyPx > 12) {
+        const pdfCanvas = pdfCanvasRef.current;
+        const annoCanvas = annoCanvasRef.current;
+        if (pdfCanvas && pdfCanvas.width > 0 && pdfCanvas.height > 0) {
+          const sx = Math.round(minX * pdfCanvas.width);
+          const sy = Math.round(minY * pdfCanvas.height);
+          const sw = Math.max(1, Math.round(widthNorm * pdfCanvas.width));
+          const sh = Math.max(1, Math.round(heightNorm * pdfCanvas.height));
+
+          const maxCropDim = 1600;
+          let outW = sw;
+          let outH = sh;
+          if (outW > maxCropDim || outH > maxCropDim) {
+            const down = maxCropDim / Math.max(outW, outH);
+            outW = Math.max(1, Math.round(outW * down));
+            outH = Math.max(1, Math.round(outH * down));
+          }
+
+          const crop = document.createElement('canvas');
+          crop.width = outW;
+          crop.height = outH;
+          const cctx = crop.getContext('2d');
+          if (cctx) {
+            cctx.fillStyle = '#ffffff';
+            cctx.fillRect(0, 0, outW, outH);
+            cctx.drawImage(pdfCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
+            if (annoCanvas && annoCanvas.width > 0 && annoCanvas.height > 0) {
+              const asx = Math.round(minX * annoCanvas.width);
+              const asy = Math.round(minY * annoCanvas.height);
+              const asw = Math.max(1, Math.round(widthNorm * annoCanvas.width));
+              const ash = Math.max(1, Math.round(heightNorm * annoCanvas.height));
+              cctx.drawImage(annoCanvas, asx, asy, asw, ash, 0, 0, outW, outH);
+            }
+            const useJpeg = outW * outH > 900_000;
+            const dataUrl = useJpeg
+              ? crop.toDataURL('image/jpeg', 0.92)
+              : crop.toDataURL('image/png');
+            onSnipCapture({
+              dataUrl,
+              widthNorm,
+              heightNorm,
+              aspectRatio: dxPx / Math.max(1, dyPx),
+            });
+          }
+        }
+      }
+    } else if (ds.mode === 'eraser') {
       if (ds.erasedIds.size > 0) {
         onEraseAnnotations(Array.from(ds.erasedIds));
       }
