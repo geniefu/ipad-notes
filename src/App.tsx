@@ -803,10 +803,10 @@ export default function App() {
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
     >
+      {/* Omit `accept` so iPadOS Files picker does not grey out custom `.pdfnote` files */}
       <input
         ref={fileInputRef}
         type="file"
-        accept="application/pdf,.pdf,.pdfnote,image/*"
         multiple
         className="hidden-file-input"
         onChange={handleFileInputChange}
