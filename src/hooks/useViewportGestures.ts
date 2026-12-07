@@ -9,6 +9,7 @@ interface UseViewportGesturesOptions {
   containerRef: React.RefObject<HTMLDivElement | null>;
   pageWrapperRef: React.RefObject<HTMLDivElement | null>;
   onViewportChange: (next: ViewportTransform) => void;
+  onFrameTransform?: (next: ViewportTransform) => void;
 }
 
 /**
@@ -22,8 +23,11 @@ export function useViewportGestures({
   containerRef,
   pageWrapperRef,
   onViewportChange,
+  onFrameTransform,
 }: UseViewportGesturesOptions) {
   const viewportRef = useRef<ViewportTransform>(viewport);
+  const onFrameTransformRef = useRef(onFrameTransform);
+  onFrameTransformRef.current = onFrameTransform;
   const rafIdRef = useRef<number | null>(null);
   const syncTimerRef = useRef<number | null>(null);
   const lastSyncTimeRef = useRef<number>(0);
@@ -34,9 +38,11 @@ export function useViewportGestures({
   const flushDomTransform = useCallback(() => {
     rafIdRef.current = null;
     const el = pageWrapperRef.current;
-    if (!el) return;
     const vp = viewportRef.current;
-    el.style.transform = `translate3d(${vp.offsetX}px, ${vp.offsetY}px, 0) scale(${vp.scale})`;
+    if (el) {
+      el.style.transform = `translate3d(${vp.offsetX}px, ${vp.offsetY}px, 0) scale(${vp.scale})`;
+    }
+    onFrameTransformRef.current?.(vp);
   }, [pageWrapperRef]);
 
   const commitViewportNow = useCallback(() => {

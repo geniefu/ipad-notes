@@ -123,12 +123,101 @@ export async function exportAnnotatedPdf(
     const rotation = page.getRotation().angle;
     const visualW = getVisualWidth(rawW, rawH, rotation);
 
+    // If any annotation extends outside the original PDF page, expand MediaBox & CropBox
+    // so out-of-bounds infinite-canvas notes are never clipped on export.
+    expandPdfPageBoxForItems(page, items, rawW, rawH, offsetX, offsetY, visualW, rotation);
+
     for (const item of items) {
       await drawItemOnPdfPage(pdfDoc, page, item, rawW, rawH, offsetX, offsetY, visualW, rotation);
     }
   }
 
   return pdfDoc.save();
+}
+
+function expandPdfPageBoxForItems(
+  page: ReturnType<PDFDocument['getPages']>[number],
+  items: AnnotationItem[],
+  rawW: number,
+  rawH: number,
+  offsetX: number,
+  offsetY: number,
+  visualW: number,
+  rotation: number
+): void {
+  let minX = offsetX;
+  let minY = offsetY;
+  let maxX = offsetX + rawW;
+  let maxY = offsetY + rawH;
+  let expanded = false;
+
+  const includeNormPoint = (nx: number, ny: number, padPt: number) => {
+    const pt = normalizedToPdfPoint(nx, ny, rawW, rawH, rotation, offsetX, offsetY);
+    if (pt.x - padPt < minX) {
+      minX = pt.x - padPt;
+      expanded = true;
+    }
+    if (pt.x + padPt > maxX) {
+      maxX = pt.x + padPt;
+      expanded = true;
+    }
+    if (pt.y - padPt < minY) {
+      minY = pt.y - padPt;
+      expanded = true;
+    }
+    if (pt.y + padPt > maxY) {
+      maxY = pt.y + padPt;
+      expanded = true;
+    }
+  };
+
+  const marginPt = 20;
+  for (const item of items) {
+    if (item.kind === 'pen' || item.kind === 'highlighter') {
+      const pad = Math.max(marginPt, (item.width * visualW) / 2 + 12);
+      for (const p of item.points) {
+        includeNormPoint(p.x, p.y, pad);
+      }
+    } else if (item.kind === 'line' || item.kind === 'arrow') {
+      const pad = Math.max(marginPt, item.width * visualW * 3 + 12);
+      includeNormPoint(item.start.x, item.start.y, pad);
+      includeNormPoint(item.end.x, item.end.y, pad);
+    } else if (item.kind === 'rect') {
+      const rotNorm = ((rotation % 360) + 360) % 360;
+      const visualH = rotNorm === 90 || rotNorm === 270 ? rawW : rawH;
+      const corners = getRotatedRectCornersNormalized(item, { width: visualW, height: visualH });
+      const pad = Math.max(marginPt, (item.width * visualW) / 2 + 10);
+      for (const c of corners) {
+        includeNormPoint(c.x, c.y, pad);
+      }
+    } else if (item.kind === 'image') {
+      const rotNorm = ((rotation % 360) + 360) % 360;
+      const visualH = rotNorm === 90 || rotNorm === 270 ? rawW : rawH;
+      const corners = getRotatedRectCornersNormalized(
+        {
+          id: item.id,
+          kind: 'rect',
+          color: '#000',
+          width: 0,
+          fillMode: 'solid',
+          start: item.start,
+          end: item.end,
+          rotation: item.rotation,
+        },
+        { width: visualW, height: visualH }
+      );
+      for (const c of corners) {
+        includeNormPoint(c.x, c.y, marginPt);
+      }
+    }
+  }
+
+  if (expanded) {
+    const newW = maxX - minX;
+    const newH = maxY - minY;
+    page.setMediaBox(minX, minY, newW, newH);
+    page.setCropBox(minX, minY, newW, newH);
+  }
 }
 
 function decodeDataUrl(dataUrl: string): { bytes: Uint8Array; isPng: boolean } | null {

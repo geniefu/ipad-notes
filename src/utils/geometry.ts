@@ -14,7 +14,7 @@ export function clamp(value: number, min: number, max: number): number {
 }
 
 /**
- * Convert a client/container-relative screen coordinate into a normalized [0, 1] page coordinate.
+ * Convert a client/container-relative screen coordinate into a clamped [0, 1] page coordinate.
  */
 export function screenToNormalized(
   clientX: number,
@@ -24,6 +24,21 @@ export function screenToNormalized(
 ): NormalizedPoint {
   const x = clamp((clientX - pageRect.left) / pageRect.width, 0, 1);
   const y = clamp((clientY - pageRect.top) / pageRect.height, 0, 1);
+  return pressure !== undefined ? { x, y, pressure } : { x, y };
+}
+
+/**
+ * Convert a screen coordinate into an unclamped page-relative coordinate,
+ * allowing infinite canvas space beyond [0, 1] on all four sides.
+ */
+export function screenToInfiniteNormalized(
+  clientX: number,
+  clientY: number,
+  pageRect: { left: number; top: number; width: number; height: number },
+  pressure?: number
+): NormalizedPoint {
+  const x = (clientX - pageRect.left) / Math.max(1, pageRect.width);
+  const y = (clientY - pageRect.top) / Math.max(1, pageRect.height);
   return pressure !== undefined ? { x, y, pressure } : { x, y };
 }
 
@@ -43,14 +58,10 @@ export function constrainToSquare(
   const signX = dxPx >= 0 ? 1 : -1;
   const signY = dyPx >= 0 ? 1 : -1;
 
-  // Clamp while preserving 1:1 aspect ratio if hitting page boundary
-  const maxSideX = signX > 0 ? (1 - start.x) * pageSize.width : start.x * pageSize.width;
-  const maxSideY = signY > 0 ? (1 - start.y) * pageSize.height : start.y * pageSize.height;
-  const clampedSide = Math.min(sidePx, maxSideX, maxSideY);
-
+  // Allow true 1:1 squares anywhere in the infinite canvas
   return {
-    x: clamp(start.x + (signX * clampedSide) / pageSize.width, 0, 1),
-    y: clamp(start.y + (signY * clampedSide) / pageSize.height, 0, 1),
+    x: start.x + (signX * sidePx) / pageSize.width,
+    y: start.y + (signY * sidePx) / pageSize.height,
   };
 }
 
@@ -494,7 +505,7 @@ export function hitTestSelectionHandle(
 }
 
 /**
- * Translate any annotation by normalized delta (dx, dy), clamping within page bounds.
+ * Translate any annotation freely across the infinite canvas space.
  */
 export function translateAnnotation(
   item: AnnotationItem,
@@ -502,24 +513,12 @@ export function translateAnnotation(
   dyNorm: number
 ): AnnotationItem {
   if (item.kind === 'pen' || item.kind === 'highlighter') {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const p of item.points) {
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
-    }
-    const clampedDx = clamp(dxNorm, -minX, 1 - maxX);
-    const clampedDy = clamp(dyNorm, -minY, 1 - maxY);
     return {
       ...item,
       points: item.points.map((p) =>
         p.pressure !== undefined
-          ? { x: p.x + clampedDx, y: p.y + clampedDy, pressure: p.pressure }
-          : { x: p.x + clampedDx, y: p.y + clampedDy }
+          ? { x: p.x + dxNorm, y: p.y + dyNorm, pressure: p.pressure }
+          : { x: p.x + dxNorm, y: p.y + dyNorm }
       ),
     };
   }
@@ -530,19 +529,10 @@ export function translateAnnotation(
     item.kind === 'rect' ||
     item.kind === 'image'
   ) {
-    const startPt = item.start;
-    const endPt = item.end;
-    const minX = Math.min(startPt.x, endPt.x);
-    const maxX = Math.max(startPt.x, endPt.x);
-    const minY = Math.min(startPt.y, endPt.y);
-    const maxY = Math.max(startPt.y, endPt.y);
-    const clampedDx = clamp(dxNorm, -minX, 1 - maxX);
-    const clampedDy = clamp(dyNorm, -minY, 1 - maxY);
-
     return {
       ...item,
-      start: { x: startPt.x + clampedDx, y: startPt.y + clampedDy },
-      end: { x: endPt.x + clampedDx, y: endPt.y + clampedDy },
+      start: { x: item.start.x + dxNorm, y: item.start.y + dyNorm },
+      end: { x: item.end.x + dxNorm, y: item.end.y + dyNorm },
     };
   }
 
@@ -571,8 +561,8 @@ export function rotateAnnotation(
     const e = rotatePointPx(item.end.x * pageSize.width, item.end.y * pageSize.height, cx, cy, deltaRad);
     return {
       ...item,
-      start: { x: clamp(s.x / pageSize.width, 0, 1), y: clamp(s.y / pageSize.height, 0, 1) },
-      end: { x: clamp(e.x / pageSize.width, 0, 1), y: clamp(e.y / pageSize.height, 0, 1) },
+      start: { x: s.x / pageSize.width, y: s.y / pageSize.height },
+      end: { x: e.x / pageSize.width, y: e.y / pageSize.height },
     };
   }
 
@@ -583,8 +573,8 @@ export function rotateAnnotation(
     ...item,
     points: item.points.map((p) => {
       const r = rotatePointPx(p.x * pageSize.width, p.y * pageSize.height, box.cx, box.cy, deltaRad);
-      const nx = clamp(r.x / pageSize.width, 0, 1);
-      const ny = clamp(r.y / pageSize.height, 0, 1);
+      const nx = r.x / pageSize.width;
+      const ny = r.y / pageSize.height;
       return p.pressure !== undefined ? { x: nx, y: ny, pressure: p.pressure } : { x: nx, y: ny };
     }),
   };
@@ -672,8 +662,8 @@ export function resizeAnnotationByCorner(
     points: original.points.map((p) => {
       const px = p.x * pageSize.width;
       const py = p.y * pageSize.height;
-      const nx = clamp((anchorWorld.x + (px - anchorWorld.x) * scaleX) / pageSize.width, 0, 1);
-      const ny = clamp((anchorWorld.y + (py - anchorWorld.y) * scaleY) / pageSize.height, 0, 1);
+      const nx = (anchorWorld.x + (px - anchorWorld.x) * scaleX) / pageSize.width;
+      const ny = (anchorWorld.y + (py - anchorWorld.y) * scaleY) / pageSize.height;
       return p.pressure !== undefined ? { x: nx, y: ny, pressure: p.pressure } : { x: nx, y: ny };
     }),
   };

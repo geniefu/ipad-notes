@@ -348,8 +348,13 @@ export default function App() {
       }
       const wNorm = clamp(wPx / pageW, 0.08, 0.9);
       const hNorm = clamp(hPx / pageH, 0.08, 0.9);
-      const x1 = clamp(0.5 - wNorm / 2 + step, 0.02, 1 - wNorm - 0.02);
-      const y1 = clamp(0.5 - hNorm / 2 + step, 0.02, 1 - hNorm - 0.02);
+      // Paste at the center of the user's current visible viewport (works in infinite margin too!)
+      const viewCenterNormX =
+        (window.innerWidth / 2 - viewport.offsetX) / Math.max(1, pageW * viewport.scale);
+      const viewCenterNormY =
+        (window.innerHeight / 2 - viewport.offsetY) / Math.max(1, pageH * viewport.scale);
+      const x1 = viewCenterNormX - wNorm / 2 + step;
+      const y1 = viewCenterNormY - hNorm / 2 + step;
 
       const imgItem: ImageAnnotation = {
         id: makeAnnotationId(),
@@ -371,7 +376,7 @@ export default function App() {
     setTool('select');
     setSelectedId(pastedItem.id);
     showToast('已貼上，可拖曳調整位置、大小與旋轉');
-  }, [clipboard, pdfDoc, pageNumber, commitPageChange, showToast]);
+  }, [clipboard, pdfDoc, pageNumber, viewport, commitPageChange, showToast]);
 
   const handleSelectTool = useCallback((nextTool: ToolType) => {
     setTool(nextTool);

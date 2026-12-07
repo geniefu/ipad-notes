@@ -570,13 +570,15 @@ body,
   font-weight: 600;
 }
 
-/* Viewport stage */
+/* Viewport stage (infinite whiteboard canvas with subtle dot grid) */
 .viewport-stage {
   flex: 1;
   position: relative;
   overflow: hidden;
   touch-action: none;
-  background: var(--bg-canvas);
+  background-color: #eef2f6;
+  background-image: radial-gradient(rgba(100, 116, 139, 0.22) 1px, transparent 1px);
+  background-size: 24px 24px;
 }
 
 .cursor-default {
@@ -611,7 +613,8 @@ body,
   will-change: transform;
 }
 
-.page-canvas {
+.page-canvas,
+.viewport-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -622,6 +625,7 @@ body,
 .annotation-layer,
 .live-layer {
   pointer-events: none;
+  z-index: 10;
 }
 
 /* Floating one-tap zoom reset button */

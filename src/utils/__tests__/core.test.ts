@@ -6,6 +6,7 @@ import {
   hitTestAnnotation,
   resizeAnnotationByCorner,
   rotateAnnotation,
+  screenToInfiniteNormalized,
   screenToNormalized,
   simplifyStrokePoints,
   translateAnnotation,
@@ -33,6 +34,7 @@ describe('geometry utilities', () => {
       pressure: 0.7,
     });
     expect(screenToNormalized(50, 999, rect)).toEqual({ x: 0, y: 1 });
+    expect(screenToInfiniteNormalized(-100, 1250, rect)).toEqual({ x: -0.5, y: 1.5 });
   });
 
   it('constrains a rectangle to a true 1:1 visual square on non-square pages', () => {
@@ -390,6 +392,31 @@ describe('pdfExporter', () => {
     expect(remapped[1]?.[0].id).toBe('p3');
     expect(remapped[2]?.[0].id).toBe('p1');
     expect(remapped[3]?.[0].id).toBe('p2');
+  });
+
+  it('auto-expands PDF page dimensions on export when infinite-canvas annotations extend beyond page bounds', async () => {
+    const baseBytes = await createBlankPdfBytes(600, 800);
+    const outOfBounds: DocumentAnnotations = {
+      1: [
+        {
+          id: 'margin-stroke',
+          kind: 'pen',
+          color: '#ef4444',
+          width: 0.004,
+          opacity: 1,
+          points: [
+            { x: -0.25, y: 0.2 },
+            { x: 1.4, y: 1.2 },
+          ],
+        },
+      ],
+    };
+
+    const exported = await exportAnnotatedPdf(baseBytes, outOfBounds);
+    const reloaded = await PDFDocument.load(exported);
+    const size = reloaded.getPage(0).getSize();
+    expect(size.width).toBeGreaterThan(600);
+    expect(size.height).toBeGreaterThan(800);
   });
 });
 

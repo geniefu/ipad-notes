@@ -17,7 +17,6 @@ import type {
 import { PageThumbnailsModal } from './PageThumbnailsModal';
 import {
   LASER_TTL_MS,
-  drawAllAnnotations,
   drawAnnotation,
   drawEraserCursor,
   drawLaserTrail,
@@ -36,11 +35,11 @@ import {
   hitTestSelectionHandle,
   resizeAnnotationByCorner,
   rotateAnnotation,
-  screenToNormalized,
+  screenToInfiniteNormalized,
   translateAnnotation,
   zoomAroundFocalPoint,
 } from '../utils/geometry';
-import { MAX_CANVAS_DIM, usePdfPageRenderer } from '../hooks/usePdfPageRenderer';
+import { usePdfPageRenderer } from '../hooks/usePdfPageRenderer';
 import { useViewportGestures } from '../hooks/useViewportGestures';
 
 interface PdfViewportProps {
@@ -86,21 +85,21 @@ const LONG_PRESS_SHOW_RING_MS = 160;
 const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
 const SELECT_DRAG_THRESHOLD_PX = 3;
 
+function getViewportDpr(): number {
+  return Math.min(window.devicePixelRatio || 1, 2.2);
+}
+
 /**
- * Compute uniform aspect-preserving canvas pixel dimensions so annotation layer
- * and live overlay layer always share identical scaleX === scaleY.
+ * Configure a viewport-sized canvas context so drawing in page pixel space
+ * (0..basePageSize.width, 0..basePageSize.height) maps directly onto the infinite screen
+ * at the exact current viewport pan & zoom with retina sharpness.
  */
-function computeLayerPixelSize(basePageSize: PageSize, settledScale: number): PageSize {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2.2);
-  const qualityMult = Math.min(2.2, Math.max(1, settledScale));
-  let pixelW = Math.round(basePageSize.width * qualityMult * dpr);
-  let pixelH = Math.round(basePageSize.height * qualityMult * dpr);
-  if (pixelW > MAX_CANVAS_DIM || pixelH > MAX_CANVAS_DIM) {
-    const down = MAX_CANVAS_DIM / Math.max(pixelW, pixelH);
-    pixelW = Math.round(pixelW * down);
-    pixelH = Math.round(pixelH * down);
-  }
-  return { width: Math.max(1, pixelW), height: Math.max(1, pixelH) };
+function applyViewportCanvasTransform(
+  ctx: CanvasRenderingContext2D,
+  vp: ViewportTransform,
+  dpr: number
+): void {
+  ctx.setTransform(dpr * vp.scale, 0, 0, dpr * vp.scale, vp.offsetX * dpr, vp.offsetY * dpr);
 }
 
 export const PdfViewport: React.FC<PdfViewportProps> = ({
@@ -147,12 +146,15 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   const [showThumbnails, setShowThumbnails] = useState<boolean>(false);
   const [imageLoadTick, setImageLoadTick] = useState<number>(0);
 
+  const redrawViewportCanvasesRef = useRef<((vp: ViewportTransform) => void) | null>(null);
+
   const { viewportRef, applyViewportDirect, commitViewportNow } = useViewportGestures({
     pdfDoc,
     viewport,
     containerRef,
     pageWrapperRef,
     onViewportChange,
+    onFrameTransform: (vp) => redrawViewportCanvasesRef.current?.(vp),
   });
 
   const activeTouchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -213,8 +215,9 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   const liveOverlayRafRef = useRef<number | null>(null);
   const prevAnnoRenderRef = useRef<{
     items: AnnotationItem[];
-    pixelW: number;
-    pixelH: number;
+    width: number;
+    height: number;
+    vp: ViewportTransform;
     hadHidden: boolean;
     imageLoadTick: number;
   } | null>(null);
@@ -339,181 +342,212 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     };
   }, [hasDocument]);
 
-  // Re-render committed annotations canvas with O(1) incremental append for silky-smooth writing
-  useEffect(() => {
-    const canvas = annoCanvasRef.current;
-    if (!canvas) return;
-    const { width: pixelW, height: pixelH } = computeLayerPixelSize(basePageSize, settledScale);
-    const hasHidden = hiddenErasedIds.size > 0 || draggingItemId !== null;
-    const prev = prevAnnoRenderRef.current;
+  // Render committed annotations onto the infinite viewport-sized canvas
+  const renderAnnotationsLayer = useCallback(
+    (vp: ViewportTransform, allowAppendOnly = false) => {
+      const canvas = annoCanvasRef.current;
+      if (!canvas) return;
+      const dpr = getViewportDpr();
+      const targetW = Math.max(1, Math.round(containerSize.width * dpr));
+      const targetH = Math.max(1, Math.round(containerSize.height * dpr));
+      const hasHidden = hiddenErasedIds.size > 0 || draggingItemId !== null;
+      const prev = prevAnnoRenderRef.current;
 
-    const canAppendOnly =
-      !hasHidden &&
-      prev !== null &&
-      !prev.hadHidden &&
-      prev.pixelW === pixelW &&
-      prev.pixelH === pixelH &&
-      prev.imageLoadTick === imageLoadTick &&
-      canvas.width === pixelW &&
-      canvas.height === pixelH &&
-      annotations.length === prev.items.length + 1 &&
-      prev.items.every((item, idx) => item === annotations[idx]);
+      const canAppendOnly =
+        allowAppendOnly &&
+        !hasHidden &&
+        prev !== null &&
+        !prev.hadHidden &&
+        prev.width === targetW &&
+        prev.height === targetH &&
+        prev.vp.scale === vp.scale &&
+        prev.vp.offsetX === vp.offsetX &&
+        prev.vp.offsetY === vp.offsetY &&
+        prev.imageLoadTick === imageLoadTick &&
+        canvas.width === targetW &&
+        canvas.height === targetH &&
+        annotations.length === prev.items.length + 1 &&
+        prev.items.every((item, idx) => item === annotations[idx]);
 
-    if (canAppendOnly) {
+      if (canAppendOnly) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          applyViewportCanvasTransform(ctx, vp, dpr);
+          const newest = annotations[annotations.length - 1];
+          drawAnnotation(ctx, newest, basePageSize.width, basePageSize.height, () => {
+            setImageLoadTick((n) => n + 1);
+          });
+          prevAnnoRenderRef.current = {
+            items: annotations,
+            width: targetW,
+            height: targetH,
+            vp: { ...vp },
+            hadHidden: false,
+            imageLoadTick,
+          };
+          return;
+        }
+      }
+
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
       const ctx = canvas.getContext('2d');
-      if (ctx) {
-        const newest = annotations[annotations.length - 1];
-        drawAnnotation(ctx, newest, pixelW, pixelH, () => {
+      if (!ctx) return;
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, targetW, targetH);
+      applyViewportCanvasTransform(ctx, vp, dpr);
+
+      const visibleItems = hasHidden
+        ? annotations.filter(
+            (item) => !hiddenErasedIds.has(item.id) && item.id !== draggingItemId
+          )
+        : annotations;
+      for (const item of visibleItems) {
+        drawAnnotation(ctx, item, basePageSize.width, basePageSize.height, () => {
           setImageLoadTick((n) => n + 1);
         });
-        prevAnnoRenderRef.current = {
-          items: annotations,
-          pixelW,
-          pixelH,
-          hadHidden: false,
-          imageLoadTick,
-        };
-        return;
       }
-    }
-
-    canvas.width = pixelW;
-    canvas.height = pixelH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const visibleItems = hasHidden
-      ? annotations.filter(
-          (item) => !hiddenErasedIds.has(item.id) && item.id !== draggingItemId
-        )
-      : annotations;
-    drawAllAnnotations(ctx, visibleItems, pixelW, pixelH, () => {
-      setImageLoadTick((n) => n + 1);
-    });
-    prevAnnoRenderRef.current = {
-      items: annotations,
-      pixelW,
-      pixelH,
-      hadHidden: hasHidden,
+      prevAnnoRenderRef.current = {
+        items: annotations,
+        width: targetW,
+        height: targetH,
+        vp: { ...vp },
+        hadHidden: hasHidden,
+        imageLoadTick,
+      };
+    },
+    [
+      containerSize.width,
+      containerSize.height,
+      basePageSize.width,
+      basePageSize.height,
+      annotations,
+      hiddenErasedIds,
+      draggingItemId,
       imageLoadTick,
-    };
-  }, [annotations, basePageSize, settledScale, hiddenErasedIds, draggingItemId, imageLoadTick]);
+    ]
+  );
 
-  // Match live overlay canvas resolution identically to annoCanvas so handles align pixel-perfectly
+  useEffect(() => {
+    if (!hasDocument) return;
+    renderAnnotationsLayer(viewportRef.current, true);
+  }, [hasDocument, viewport, renderAnnotationsLayer, viewportRef]);
+
+  // Ensure live overlay canvas matches viewport pixel size
   const ensureLiveCanvasSize = useCallback(() => {
     const canvas = liveCanvasRef.current;
     if (!canvas) return null;
-    const { width: targetW, height: targetH } = computeLayerPixelSize(basePageSize, settledScale);
+    const dpr = getViewportDpr();
+    const targetW = Math.max(1, Math.round(containerSize.width * dpr));
+    const targetH = Math.max(1, Math.round(containerSize.height * dpr));
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
     }
     return canvas;
-  }, [basePageSize, settledScale]);
+  }, [containerSize.width, containerSize.height]);
 
   const clearLiveCanvas = useCallback(() => {
     const canvas = ensureLiveCanvasSize();
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
   }, [ensureLiveCanvasSize]);
 
-  const renderLiveOverlay = useCallback(() => {
-    const canvas = ensureLiveCanvasSize();
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const renderLiveOverlay = useCallback(
+    (vpOverride?: ViewportTransform) => {
+      const canvas = ensureLiveCanvasSize();
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const vp = vpOverride ?? viewportRef.current;
+      const dpr = getViewportDpr();
 
-    const ds = drawStateRef.current;
-    if (ds?.draftItem) {
-      drawAnnotation(ctx, ds.draftItem, canvas.width, canvas.height);
-    }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      applyViewportCanvasTransform(ctx, vp, dpr);
 
-    const ts = transformStateRef.current;
-    if (ts) {
-      drawAnnotation(ctx, ts.previewItem, canvas.width, canvas.height);
-      drawSelectionOverlay(
-        ctx,
-        ts.previewItem,
-        basePageSize,
-        viewportRef.current.scale,
-        canvas.width,
-        canvas.height
-      );
-    } else if (tool === 'select' && selectedId) {
-      const selectedItem = annotations.find((a) => a.id === selectedId);
-      if (selectedItem) {
-        drawSelectionOverlay(
-          ctx,
-          selectedItem,
-          basePageSize,
-          viewportRef.current.scale,
-          canvas.width,
-          canvas.height
-        );
+      const pageW = basePageSize.width;
+      const pageH = basePageSize.height;
+
+      const ds = drawStateRef.current;
+      if (ds?.draftItem) {
+        drawAnnotation(ctx, ds.draftItem, pageW, pageH);
       }
-    }
 
-    if (ds?.mode === 'eraser' && ds.eraserPos) {
-      const eraserRadiusPagePx = 16 / viewportRef.current.scale;
-      const canvasScale = canvas.width / Math.max(1, basePageSize.width);
-      drawEraserCursor(
-        ctx,
-        ds.eraserPos.x,
-        ds.eraserPos.y,
-        eraserRadiusPagePx * canvasScale,
-        canvas.width,
-        canvas.height
-      );
-    }
-
-    if (ds?.mode === 'snip' && ds.snipStart && ds.snipEnd) {
-      const x = Math.min(ds.snipStart.x, ds.snipEnd.x) * canvas.width;
-      const y = Math.min(ds.snipStart.y, ds.snipEnd.y) * canvas.height;
-      const w = Math.abs(ds.snipEnd.x - ds.snipStart.x) * canvas.width;
-      const h = Math.abs(ds.snipEnd.y - ds.snipStart.y) * canvas.height;
-      ctx.save();
-      ctx.fillStyle = 'rgba(22, 163, 74, 0.14)';
-      ctx.strokeStyle = '#16a34a';
-      ctx.lineWidth = Math.max(2, canvas.width * 0.0024);
-      ctx.setLineDash([8, 5]);
-      ctx.fillRect(x, y, w, h);
-      ctx.strokeRect(x, y, w, h);
-      ctx.restore();
-    }
-
-    if (laserPointsRef.current.length > 0) {
-      const now = performance.now();
-      const alive = drawLaserTrail(ctx, laserPointsRef.current, canvas.width, canvas.height, now);
-      if (alive) {
-        laserPointsRef.current = laserPointsRef.current.filter((p) => now - p.timestamp < LASER_TTL_MS);
-      } else {
-        laserPointsRef.current = [];
+      const ts = transformStateRef.current;
+      if (ts) {
+        drawAnnotation(ctx, ts.previewItem, pageW, pageH);
+        drawSelectionOverlay(ctx, ts.previewItem, basePageSize, vp.scale, pageW, pageH);
+      } else if (tool === 'select' && selectedId) {
+        const selectedItem = annotations.find((a) => a.id === selectedId);
+        if (selectedItem) {
+          drawSelectionOverlay(ctx, selectedItem, basePageSize, vp.scale, pageW, pageH);
+        }
       }
-    }
 
-    const lp = longPressRef.current;
-    if (lp) {
-      const elapsed = performance.now() - lp.startedAt;
-      if (elapsed >= LONG_PRESS_SHOW_RING_MS) {
-        const progress =
-          (elapsed - LONG_PRESS_SHOW_RING_MS) /
-          (LONG_PRESS_DURATION_MS - LONG_PRESS_SHOW_RING_MS);
-        drawLongPressProgress(
-          ctx,
-          lp.nx,
-          lp.ny,
-          progress,
-          basePageSize,
-          viewportRef.current.scale,
-          canvas.width,
-          canvas.height
-        );
+      if (ds?.mode === 'eraser' && ds.eraserPos) {
+        const eraserRadiusPagePx = 16 / Math.max(0.5, vp.scale);
+        drawEraserCursor(ctx, ds.eraserPos.x, ds.eraserPos.y, eraserRadiusPagePx, pageW, pageH);
       }
+
+      if (ds?.mode === 'snip' && ds.snipStart && ds.snipEnd) {
+        const x = Math.min(ds.snipStart.x, ds.snipEnd.x) * pageW;
+        const y = Math.min(ds.snipStart.y, ds.snipEnd.y) * pageH;
+        const w = Math.abs(ds.snipEnd.x - ds.snipStart.x) * pageW;
+        const h = Math.abs(ds.snipEnd.y - ds.snipStart.y) * pageH;
+        ctx.save();
+        ctx.fillStyle = 'rgba(22, 163, 74, 0.14)';
+        ctx.strokeStyle = '#16a34a';
+        ctx.lineWidth = 2 / Math.max(0.5, vp.scale);
+        ctx.setLineDash([8 / Math.max(0.5, vp.scale), 5 / Math.max(0.5, vp.scale)]);
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeRect(x, y, w, h);
+        ctx.restore();
+      }
+
+      if (laserPointsRef.current.length > 0) {
+        const now = performance.now();
+        const alive = drawLaserTrail(ctx, laserPointsRef.current, pageW, pageH, now);
+        if (alive) {
+          laserPointsRef.current = laserPointsRef.current.filter((p) => now - p.timestamp < LASER_TTL_MS);
+        } else {
+          laserPointsRef.current = [];
+        }
+      }
+
+      const lp = longPressRef.current;
+      if (lp) {
+        const elapsed = performance.now() - lp.startedAt;
+        if (elapsed >= LONG_PRESS_SHOW_RING_MS) {
+          const progress =
+            (elapsed - LONG_PRESS_SHOW_RING_MS) /
+            (LONG_PRESS_DURATION_MS - LONG_PRESS_SHOW_RING_MS);
+          drawLongPressProgress(ctx, lp.nx, lp.ny, progress, basePageSize, vp.scale, pageW, pageH);
+        }
+      }
+    },
+    [ensureLiveCanvasSize, basePageSize, viewportRef, tool, selectedId, annotations]
+  );
+
+  // Sync both viewport canvases on every gesture animation frame so PDF & infinite notes stay locked together
+  redrawViewportCanvasesRef.current = (vp: ViewportTransform) => {
+    renderAnnotationsLayer(vp, false);
+    if (
+      (tool === 'select' && selectedId) ||
+      transformStateRef.current ||
+      drawStateRef.current ||
+      laserPointsRef.current.length > 0 ||
+      longPressRef.current
+    ) {
+      renderLiveOverlay(vp);
     }
-  }, [ensureLiveCanvasSize, basePageSize, viewportRef, tool, selectedId, annotations]);
+  };
 
   // Keep selection handles rendered and crisp whenever selection, zoom, or annotations change
   useEffect(() => {
@@ -711,17 +745,9 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
 
     const pageRect = getPageRect();
 
-    // Check if pointer pressed on a solid cover rectangle for 2s long-press reveal/delete
-    if (
-      pageRect &&
-      e.clientX >= pageRect.left &&
-      e.clientX <= pageRect.right &&
-      e.clientY >= pageRect.top &&
-      e.clientY <= pageRect.bottom &&
-      tool !== 'eraser' &&
-      tool !== 'snip'
-    ) {
-      const lpPt = screenToNormalized(e.clientX, e.clientY, pageRect, e.pressure);
+    // Check if pointer pressed on a solid cover rectangle (anywhere on the infinite canvas)
+    if (pageRect && tool !== 'eraser' && tool !== 'snip') {
+      const lpPt = screenToInfiniteNormalized(e.clientX, e.clientY, pageRect, e.pressure);
       startSolidRectLongPress(e.pointerId, e.clientX, e.clientY, lpPt);
     }
 
@@ -740,16 +766,8 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
 
     if (!pageRect) return;
 
-    if (
-      e.clientX < pageRect.left ||
-      e.clientX > pageRect.right ||
-      e.clientY < pageRect.top ||
-      e.clientY > pageRect.bottom
-    ) {
-      return;
-    }
-
-    const pt = screenToNormalized(e.clientX, e.clientY, pageRect, e.pressure);
+    // Infinite canvas: allow writing and drawing anywhere on screen, inside or outside the PDF page
+    const pt = screenToInfiniteNormalized(e.clientX, e.clientY, pageRect, e.pressure);
 
     if (tool === 'select') {
       const currentSelected = selectedId
@@ -897,8 +915,10 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         const canvas = ensureLiveCanvasSize();
         const ctx = canvas?.getContext('2d');
         if (canvas && ctx) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.clearRect(0, 0, canvas.width, canvas.height);
-          drawStrokeSegment(ctx, draft, 0, canvas.width, canvas.height);
+          applyViewportCanvasTransform(ctx, viewportRef.current, getViewportDpr());
+          drawStrokeSegment(ctx, draft, 0, basePageSize.width, basePageSize.height);
           drawStateRef.current.renderedPointCount = 1;
         }
       } else {
@@ -1018,7 +1038,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
 
       const pageRect = getPageRect();
       if (!pageRect) return;
-      const pt = screenToNormalized(e.clientX, e.clientY, pageRect);
+      const pt = screenToInfiniteNormalized(e.clientX, e.clientY, pageRect);
 
       if (ts.handle === 'move') {
         ts.previewItem = translateAnnotation(
@@ -1084,7 +1104,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     const events: PointerEvent[] = validCoalesced.length > 0 ? validCoalesced : [nativeEv];
 
     if (ds.mode === 'snip') {
-      ds.snipEnd = screenToNormalized(e.clientX, e.clientY, pageRect);
+      ds.snipEnd = screenToInfiniteNormalized(e.clientX, e.clientY, pageRect);
       renderLiveOverlay();
       return;
     }
@@ -1092,7 +1112,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     if (ds.mode === 'laser') {
       const now = performance.now();
       for (const ev of events) {
-        const pt = screenToNormalized(ev.clientX, ev.clientY, pageRect);
+        const pt = screenToInfiniteNormalized(ev.clientX, ev.clientY, pageRect);
         laserPointsRef.current.push({ x: pt.x, y: pt.y, timestamp: now });
       }
       startLaserLoop();
@@ -1100,7 +1120,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     }
 
     if (ds.mode === 'eraser') {
-      const pt = screenToNormalized(e.clientX, e.clientY, pageRect);
+      const pt = screenToInfiniteNormalized(e.clientX, e.clientY, pageRect);
       ds.eraserPos = pt;
       const hitIds = annotations
         .filter(
@@ -1121,7 +1141,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       const prevLen = ds.draftItem.points.length;
       const minStep = 0.0004 / Math.max(1, viewportRef.current.scale);
       for (const ev of events) {
-        const pt = screenToNormalized(ev.clientX, ev.clientY, pageRect, ev.pressure);
+        const pt = screenToInfiniteNormalized(ev.clientX, ev.clientY, pageRect, ev.pressure);
         const last = ds.draftItem.points[ds.draftItem.points.length - 1];
         if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > minStep) {
           ds.draftItem.points.push(pt);
@@ -1130,15 +1150,21 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
 
       if (ds.draftItem.points.length > prevLen) {
         if (ds.draftItem.kind === 'pen') {
-          // O(1) incremental live stroke segment drawing (no clearRect per move)
+          // O(1) incremental live stroke segment drawing in viewport space
           const canvas = ensureLiveCanvasSize();
           const ctx = canvas?.getContext('2d');
           if (canvas && ctx) {
-            drawStrokeSegment(ctx, ds.draftItem, ds.renderedPointCount, canvas.width, canvas.height);
+            applyViewportCanvasTransform(ctx, viewportRef.current, getViewportDpr());
+            drawStrokeSegment(
+              ctx,
+              ds.draftItem,
+              ds.renderedPointCount,
+              basePageSize.width,
+              basePageSize.height
+            );
             ds.renderedPointCount = ds.draftItem.points.length;
           }
         } else {
-          // Highlighter uses translucent multiply; redraw via RAF to avoid alpha overlap
           scheduleLiveOverlayRender();
         }
       }
@@ -1146,7 +1172,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     }
 
     if (ds.mode === 'shape' && ds.draftItem) {
-      let endPt = screenToNormalized(e.clientX, e.clientY, pageRect);
+      let endPt = screenToInfiniteNormalized(e.clientX, e.clientY, pageRect);
       if (ds.draftItem.kind === 'rect') {
         if (lockSquare || e.shiftKey) {
           endPt = constrainToSquare(ds.draftItem.start, endPt, basePageSize);
@@ -1193,15 +1219,18 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         const canvas = ensureLiveCanvasSize();
         const ctx = canvas?.getContext('2d');
         if (canvas && ctx) {
+          const vp = viewportRef.current;
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.clearRect(0, 0, canvas.width, canvas.height);
-          drawAnnotation(ctx, committed, canvas.width, canvas.height);
+          applyViewportCanvasTransform(ctx, vp, getViewportDpr());
+          drawAnnotation(ctx, committed, basePageSize.width, basePageSize.height);
           drawSelectionOverlay(
             ctx,
             committed,
             basePageSize,
-            viewportRef.current.scale,
-            canvas.width,
-            canvas.height
+            vp.scale,
+            basePageSize.width,
+            basePageSize.height
           );
         }
         onUpdateAnnotation(committed);
@@ -1226,48 +1255,49 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
 
       if (dxPx > 12 && dyPx > 12) {
         const pdfCanvas = pdfCanvasRef.current;
-        const annoCanvas = annoCanvasRef.current;
-        if (pdfCanvas && pdfCanvas.width > 0 && pdfCanvas.height > 0) {
-          const sx = Math.round(minX * pdfCanvas.width);
-          const sy = Math.round(minY * pdfCanvas.height);
-          const sw = Math.max(1, Math.round(widthNorm * pdfCanvas.width));
-          const sh = Math.max(1, Math.round(heightNorm * pdfCanvas.height));
+        const maxCropDim = 1600;
+        const dpr = getViewportDpr();
+        let outW = Math.max(1, Math.round(dxPx * Math.max(1.5, dpr)));
+        let outH = Math.max(1, Math.round(dyPx * Math.max(1.5, dpr)));
+        if (outW > maxCropDim || outH > maxCropDim) {
+          const down = maxCropDim / Math.max(outW, outH);
+          outW = Math.max(1, Math.round(outW * down));
+          outH = Math.max(1, Math.round(outH * down));
+        }
 
-          const maxCropDim = 1600;
-          let outW = sw;
-          let outH = sh;
-          if (outW > maxCropDim || outH > maxCropDim) {
-            const down = maxCropDim / Math.max(outW, outH);
-            outW = Math.max(1, Math.round(outW * down));
-            outH = Math.max(1, Math.round(outH * down));
-          }
+        const crop = document.createElement('canvas');
+        crop.width = outW;
+        crop.height = outH;
+        const cctx = crop.getContext('2d');
+        if (cctx) {
+          cctx.fillStyle = '#ffffff';
+          cctx.fillRect(0, 0, outW, outH);
 
-          const crop = document.createElement('canvas');
-          crop.width = outW;
-          crop.height = outH;
-          const cctx = crop.getContext('2d');
-          if (cctx) {
-            cctx.fillStyle = '#ffffff';
-            cctx.fillRect(0, 0, outW, outH);
-            cctx.drawImage(pdfCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
-            if (annoCanvas && annoCanvas.width > 0 && annoCanvas.height > 0) {
-              const asx = Math.round(minX * annoCanvas.width);
-              const asy = Math.round(minY * annoCanvas.height);
-              const asw = Math.max(1, Math.round(widthNorm * annoCanvas.width));
-              const ash = Math.max(1, Math.round(heightNorm * annoCanvas.height));
-              cctx.drawImage(annoCanvas, asx, asy, asw, ash, 0, 0, outW, outH);
-            }
-            const useJpeg = outW * outH > 900_000;
-            const dataUrl = useJpeg
-              ? crop.toDataURL('image/jpeg', 0.92)
-              : crop.toDataURL('image/png');
-            onSnipCapture({
-              dataUrl,
-              widthNorm,
-              heightNorm,
-              aspectRatio: dxPx / Math.max(1, dyPx),
-            });
+          // Map infinite page coordinates so (minX, minY) -> (0, 0) and (maxX, maxY) -> (outW, outH)
+          const scaleX = outW / (widthNorm * basePageSize.width);
+          const scaleY = outH / (heightNorm * basePageSize.height);
+          cctx.save();
+          cctx.scale(scaleX, scaleY);
+          cctx.translate(-minX * basePageSize.width, -minY * basePageSize.height);
+
+          if (pdfCanvas && pdfCanvas.width > 0 && pdfCanvas.height > 0) {
+            cctx.drawImage(pdfCanvas, 0, 0, basePageSize.width, basePageSize.height);
           }
+          for (const item of annotations) {
+            drawAnnotation(cctx, item, basePageSize.width, basePageSize.height);
+          }
+          cctx.restore();
+
+          const useJpeg = outW * outH > 900_000;
+          const dataUrl = useJpeg
+            ? crop.toDataURL('image/jpeg', 0.92)
+            : crop.toDataURL('image/png');
+          onSnipCapture({
+            dataUrl,
+            widthNorm,
+            heightNorm,
+            aspectRatio: dxPx / Math.max(1, dyPx),
+          });
         }
       }
     } else if (ds.mode === 'eraser') {
@@ -1352,9 +1382,11 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         }}
       >
         <canvas ref={pdfCanvasRef} className="page-canvas pdf-layer" />
-        <canvas ref={annoCanvasRef} className="page-canvas annotation-layer" />
-        <canvas ref={liveCanvasRef} className="page-canvas live-layer" />
       </div>
+
+      {/* Infinite-space viewport-sized annotation & live interaction canvases */}
+      <canvas ref={annoCanvasRef} className="viewport-canvas annotation-layer" />
+      <canvas ref={liveCanvasRef} className="viewport-canvas live-layer" />
 
       {Math.abs(viewport.scale - 1) > 0.02 && (
         <button
