@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { X } from 'lucide-react';
+import { FilePlus2, X } from 'lucide-react';
 import type { AnnotationItem, DocumentAnnotations } from '../types/annotation';
 import { drawAllAnnotations } from '../utils/canvasRenderer';
 import { clamp } from '../utils/geometry';
@@ -11,6 +11,7 @@ interface PageThumbnailsModalProps {
   currentPage: number;
   allAnnotations: DocumentAnnotations;
   onSelectPage: (page: number) => void;
+  onInsertBlankPage: () => void;
   onClose: () => void;
 }
 
@@ -127,6 +128,7 @@ export const PageThumbnailsModal: React.FC<PageThumbnailsModalProps> = ({
   currentPage,
   allAnnotations,
   onSelectPage,
+  onInsertBlankPage,
   onClose,
 }) => {
   const [jumpInput, setJumpInput] = useState<string>(String(currentPage));
@@ -184,6 +186,19 @@ export const PageThumbnailsModal: React.FC<PageThumbnailsModalProps> = ({
               前往
             </button>
           </form>
+
+          <button
+            type="button"
+            className="thumbs-add-btn"
+            onClick={() => {
+              onInsertBlankPage();
+              onClose();
+            }}
+            title="在目前頁後方插入空白頁"
+          >
+            <FilePlus2 size={15} />
+            <span>插入空白頁</span>
+          </button>
 
           <button
             type="button"

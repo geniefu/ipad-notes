@@ -18,7 +18,13 @@ import {
   buildDraftKey,
   deleteDraftAnnotations,
 } from './utils/draftStorage';
-import { exportAnnotatedPdf, shareOrDownloadPdfBytes } from './utils/pdfExporter';
+import {
+  createBlankPdfBytes,
+  exportAnnotatedPdf,
+  insertBlankPageIntoPdf,
+  shareOrDownloadPdfBytes,
+  shiftAnnotationsForInsertedPage,
+} from './utils/pdfExporter';
 import { imagesToPdfBytes, isPdfFile, isSupportedImageFile } from './utils/imageToPdf';
 import { MAX_ZOOM, MIN_ZOOM, clamp, rotateAnnotation } from './utils/geometry';
 
@@ -365,6 +371,51 @@ export default function App() {
     [loadPdfBytes, showToast]
   );
 
+  const handleCreateBlankNotebook = useCallback(async () => {
+    try {
+      const blankBytes = await createBlankPdfBytes();
+      await loadPdfBytes(blankBytes, '空白筆記.pdf', blankBytes.byteLength);
+      showToast('已建立空白筆記');
+    } catch (err) {
+      console.error(err);
+      showToast('建立空白筆記失敗');
+    }
+  }, [loadPdfBytes, showToast]);
+
+  const handleInsertBlankPage = useCallback(async () => {
+    if (!originalBytes) return;
+    try {
+      const targetNewPage = pageNumber + 1;
+      const updatedBytes = await insertBlankPageIntoPdf(originalBytes, pageNumber);
+      const loadingTask = pdfjsLib.getDocument({ data: updatedBytes.slice() });
+      const reloadedDoc = await loadingTask.promise;
+
+      setPdfDoc((prev) => {
+        prev?.destroy();
+        return reloadedDoc;
+      });
+      setOriginalBytes(updatedBytes);
+      setNumPages(reloadedDoc.numPages);
+      setAnnotations((prev) => shiftAnnotationsForInsertedPage(prev, targetNewPage));
+      setUndoStack((stack) =>
+        stack.map((entry) =>
+          entry.page >= targetNewPage ? { ...entry, page: entry.page + 1 } : entry
+        )
+      );
+      setRedoStack((stack) =>
+        stack.map((entry) =>
+          entry.page >= targetNewPage ? { ...entry, page: entry.page + 1 } : entry
+        )
+      );
+      setSelectedId(null);
+      setPageNumber(targetNewPage);
+      showToast(`已在第 ${targetNewPage} 頁插入空白頁`);
+    } catch (err) {
+      console.error(err);
+      showToast('插入空白頁失敗，請重試');
+    }
+  }, [originalBytes, pageNumber, showToast]);
+
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
     if (files.length > 0) {
@@ -638,6 +689,8 @@ export default function App() {
         onAddAnnotation={handleAddAnnotation}
         onEraseAnnotations={handleEraseAnnotations}
         onPageChange={setPageNumber}
+        onInsertBlankPage={() => void handleInsertBlankPage()}
+        onCreateBlankNotebook={() => void handleCreateBlankNotebook()}
         onOpenFileClick={() => fileInputRef.current?.click()}
         onResetZoomRequestRef={resetZoomRef}
       />

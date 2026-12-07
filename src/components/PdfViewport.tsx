@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { ChevronLeft, ChevronRight, LayoutGrid, RotateCcw, Upload } from 'lucide-react';
+import { ChevronLeft, ChevronRight, FilePlus2, LayoutGrid, RotateCcw, Upload } from 'lucide-react';
 import type {
   AnnotationItem,
   DocumentAnnotations,
@@ -64,6 +64,8 @@ interface PdfViewportProps {
   onAddAnnotation: (item: AnnotationItem) => void;
   onEraseAnnotations: (ids: string[]) => void;
   onPageChange: (nextPage: number) => void;
+  onInsertBlankPage: () => void;
+  onCreateBlankNotebook: () => void;
   onOpenFileClick: () => void;
   onResetZoomRequestRef: React.MutableRefObject<(() => void) | null>;
 }
@@ -115,6 +117,8 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   onAddAnnotation,
   onEraseAnnotations,
   onPageChange,
+  onInsertBlankPage,
+  onCreateBlankNotebook,
   onOpenFileClick,
   onResetZoomRequestRef,
 }) => {
@@ -1106,10 +1110,16 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
           </div>
           <h1>極簡 PDF 筆記</h1>
           <p>專為 iPad 與 Apple Pencil 設計。開啟本機 PDF 或單張／多張圖片即可畫記、局部放大並合併存成 PDF，檔案全程不離機。</p>
-          <button type="button" className="primary-cta" onClick={onOpenFileClick}>
-            <Upload size={18} />
-            開啟 PDF 或圖片
-          </button>
+          <div className="empty-actions">
+            <button type="button" className="primary-cta" onClick={onOpenFileClick}>
+              <Upload size={18} />
+              開啟 PDF 或圖片
+            </button>
+            <button type="button" className="secondary-cta" onClick={onCreateBlankNotebook}>
+              <FilePlus2 size={18} />
+              新建空白筆記
+            </button>
+          </div>
           <div className="empty-hints">
             <span>Apple Pencil 防誤觸</span>
             <span>雙指縮放・一鍵還原</span>
@@ -1173,7 +1183,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         </button>
       )}
 
-      {numPages > 1 && (
+      {numPages >= 1 && (
         <div className="page-nav-pill" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
@@ -1207,6 +1217,18 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
           >
             <ChevronRight size={18} />
           </button>
+
+          <span className="nav-divider" />
+
+          <button
+            type="button"
+            className="nav-btn"
+            onClick={onInsertBlankPage}
+            title="在目前頁後方插入空白頁"
+            aria-label="插入空白頁"
+          >
+            <FilePlus2 size={16} />
+          </button>
         </div>
       )}
 
@@ -1217,6 +1239,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
           currentPage={pageNumber}
           allAnnotations={allAnnotations}
           onSelectPage={onPageChange}
+          onInsertBlankPage={onInsertBlankPage}
           onClose={() => setShowThumbnails(false)}
         />
       )}

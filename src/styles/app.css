@@ -523,6 +523,13 @@ body,
   cursor: not-allowed;
 }
 
+.nav-divider {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.22);
+  margin: 0 2px;
+}
+
 .page-indicator-btn {
   display: inline-flex;
   align-items: center;
@@ -623,28 +630,50 @@ body,
   color: var(--text-muted);
 }
 
-.primary-cta {
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.primary-cta,
+.secondary-cta {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   height: 48px;
-  padding: 0 26px;
-  border: none;
+  padding: 0 22px;
   border-radius: 14px;
-  background: #0f172a;
-  color: #ffffff;
   font-size: 15px;
   font-weight: 600;
   cursor: pointer;
-  transition: transform 0.12s ease, background 0.14s ease;
+  transition: transform 0.12s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.primary-cta {
+  border: none;
+  background: #0f172a;
+  color: #ffffff;
 }
 
 .primary-cta:hover {
   background: #1e293b;
 }
 
-.primary-cta:active {
+.secondary-cta {
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  color: var(--text-main);
+}
+
+.secondary-cta:hover {
+  background: #f1f5f9;
+}
+
+.primary-cta:active,
+.secondary-cta:active {
   transform: scale(0.98);
 }
 
@@ -760,6 +789,26 @@ body,
 
 .thumbs-go-btn:hover {
   background: #1e293b;
+}
+
+.thumbs-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.thumbs-add-btn:hover {
+  background: #bfdbfe;
 }
 
 .thumbs-grid {

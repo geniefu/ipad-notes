@@ -131,6 +131,66 @@ export async function exportAnnotatedPdf(
   return pdfDoc.save();
 }
 
+/**
+ * Create a brand-new single-page blank A4 PDF (595 x 842 pt).
+ */
+export async function createBlankPdfBytes(
+  width = 595,
+  height = 842
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  pdfDoc.addPage([width, height]);
+  return pdfDoc.save();
+}
+
+/**
+ * Insert a blank white page immediately after `afterPageNumber` (1-based),
+ * matching the visual aspect ratio (portrait/landscape) of the reference page.
+ */
+export async function insertBlankPageIntoPdf(
+  originalPdfBytes: Uint8Array,
+  afterPageNumber: number
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.load(originalPdfBytes, {
+    ignoreEncryption: true,
+  });
+  const pages = pdfDoc.getPages();
+  const refIndex = Math.min(Math.max(0, afterPageNumber - 1), Math.max(0, pages.length - 1));
+  const refPage = pages[refIndex];
+
+  let pageW = 595;
+  let pageH = 842;
+  if (refPage) {
+    const box = refPage.getCropBox() ?? refPage.getMediaBox();
+    const rot = ((refPage.getRotation().angle % 360) + 360) % 360;
+    pageW = rot === 90 || rot === 270 ? box.height : box.width;
+    pageH = rot === 90 || rot === 270 ? box.width : box.height;
+  }
+
+  const insertIndex = Math.min(Math.max(0, afterPageNumber), pages.length);
+  pdfDoc.insertPage(insertIndex, [pageW, pageH]);
+  return pdfDoc.save();
+}
+
+/**
+ * Shift 1-based page annotation keys upward when a new blank page is inserted at `insertedPageNumber`.
+ */
+export function shiftAnnotationsForInsertedPage(
+  annotations: DocumentAnnotations,
+  insertedPageNumber: number
+): DocumentAnnotations {
+  const next: DocumentAnnotations = {};
+  for (const [key, items] of Object.entries(annotations)) {
+    const p = Number(key);
+    if (p >= insertedPageNumber) {
+      next[p + 1] = items;
+    } else {
+      next[p] = items;
+    }
+  }
+  return next;
+}
+
 function drawItemOnPdfPage(
   page: ReturnType<PDFDocument['getPages']>[number],
   item: AnnotationItem,

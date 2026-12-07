@@ -11,7 +11,13 @@ import {
   translateAnnotation,
   zoomAroundFocalPoint,
 } from '../geometry';
-import { exportAnnotatedPdf, normalizedToPdfPoint } from '../pdfExporter';
+import {
+  createBlankPdfBytes,
+  exportAnnotatedPdf,
+  insertBlankPageIntoPdf,
+  normalizedToPdfPoint,
+  shiftAnnotationsForInsertedPage,
+} from '../pdfExporter';
 import { computePdfPageDimensions, isPdfFile, isSupportedImageFile } from '../imageToPdf';
 import type { DocumentAnnotations, RectAnnotation, StrokeAnnotation } from '../../types/annotation';
 
@@ -298,6 +304,45 @@ describe('pdfExporter', () => {
 
     const reloaded = await PDFDocument.load(exported);
     expect(reloaded.getPageCount()).toBe(2);
+  });
+
+  it('creates a blank PDF, inserts a matching blank page, and shifts subsequent page annotations', async () => {
+    const blank = await createBlankPdfBytes(800, 600);
+    const inserted = await insertBlankPageIntoPdf(blank, 1);
+    const reloaded = await PDFDocument.load(inserted);
+    expect(reloaded.getPageCount()).toBe(2);
+    expect(reloaded.getPage(1).getSize()).toEqual({ width: 800, height: 600 });
+
+    const shifted = shiftAnnotationsForInsertedPage(
+      {
+        1: [
+          {
+            id: 'a1',
+            kind: 'line',
+            color: '#000',
+            width: 0.004,
+            opacity: 1,
+            start: { x: 0.1, y: 0.1 },
+            end: { x: 0.2, y: 0.2 },
+          },
+        ],
+        2: [
+          {
+            id: 'a2',
+            kind: 'line',
+            color: '#000',
+            width: 0.004,
+            opacity: 1,
+            start: { x: 0.3, y: 0.3 },
+            end: { x: 0.4, y: 0.4 },
+          },
+        ],
+      },
+      2
+    );
+    expect(shifted[1]?.[0].id).toBe('a1');
+    expect(shifted[2]).toBeUndefined();
+    expect(shifted[3]?.[0].id).toBe('a2');
   });
 });
 
