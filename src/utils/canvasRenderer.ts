@@ -318,9 +318,6 @@ function drawImageAnnotation(
   const img = getCachedImage(item.dataUrl, onImageLoaded);
   if (img) {
     ctx.drawImage(img, x, y, w, h);
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
-    ctx.lineWidth = Math.max(1, width * 0.001);
-    ctx.strokeRect(x, y, w, h);
   } else {
     ctx.fillStyle = 'rgba(226, 232, 240, 0.7)';
     ctx.fillRect(x, y, w, h);

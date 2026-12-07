@@ -680,13 +680,20 @@ export default function App() {
     showToast('已關閉檔案');
   }, [pdfDoc, draftKey, showToast]);
 
+  const getCleanBaseName = useCallback((name: string) => {
+    const stripped = name
+      .replace(/\.(pdf|pdfnote)$/i, '')
+      .replace(/(_已編輯|_可編輯|_筆記)+$/, '');
+    return stripped || 'document';
+  }, []);
+
   const handleSavePdf = useCallback(async () => {
     if (!originalBytes) return;
     setIsSaving(true);
     try {
       const mergedBytes = await exportAnnotatedPdf(originalBytes, annotations);
-      const baseName = fileName.replace(/\.(pdf|pdfnote)$/i, '') || 'document';
-      const outcome = await shareOrDownloadPdfBytes(mergedBytes, `${baseName}_筆記.pdf`);
+      const baseName = getCleanBaseName(fileName);
+      const outcome = await shareOrDownloadPdfBytes(mergedBytes, `${baseName}_已編輯.pdf`);
       if (outcome === 'shared') {
         showToast('已完成分享或儲存 PDF');
       } else if (outcome === 'downloaded') {
@@ -698,15 +705,15 @@ export default function App() {
     } finally {
       setIsSaving(false);
     }
-  }, [originalBytes, annotations, fileName, showToast]);
+  }, [originalBytes, annotations, fileName, getCleanBaseName, showToast]);
 
   const handleSaveProject = useCallback(async () => {
     if (!originalBytes) return;
     setIsSaving(true);
     try {
-      const baseName = fileName.replace(/\.(pdf|pdfnote)$/i, '') || 'document';
+      const baseName = getCleanBaseName(fileName);
       const projectBytes = encodeProjectFile(originalBytes, annotations, `${baseName}.pdf`);
-      const outcome = await shareOrDownloadProjectBytes(projectBytes, `${baseName}.pdfnote`);
+      const outcome = await shareOrDownloadProjectBytes(projectBytes, `${baseName}_可編輯.pdfnote`);
       if (outcome === 'shared') {
         showToast('已儲存可編輯筆記檔 (.pdfnote)');
       } else if (outcome === 'downloaded') {
@@ -718,7 +725,7 @@ export default function App() {
     } finally {
       setIsSaving(false);
     }
-  }, [originalBytes, annotations, fileName, showToast]);
+  }, [originalBytes, annotations, fileName, getCleanBaseName, showToast]);
 
   const handleZoomStep = useCallback((factor: number) => {
     setViewport((cur) => {
