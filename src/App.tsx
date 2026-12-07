@@ -329,6 +329,28 @@ export default function App() {
     commitPageChange(pageNumber, () => []);
   }, [annotations, pageNumber, commitPageChange]);
 
+  const handleCloseFile = useCallback(() => {
+    if (!pdfDoc) return;
+    if (draftKey) {
+      void saveDraftAnnotations(draftKey, annotations);
+    }
+    setPdfDoc((prev) => {
+      prev?.destroy();
+      return null;
+    });
+    setOriginalBytes(null);
+    setFileName('');
+    setDraftKey(null);
+    setPageNumber(1);
+    setNumPages(0);
+    setAnnotations({});
+    setUndoStack([]);
+    setRedoStack([]);
+    setToolbarCollapsed(false);
+    setViewport({ scale: 1, offsetX: 0, offsetY: 0 });
+    showToast('已關閉檔案');
+  }, [pdfDoc, draftKey, annotations, showToast]);
+
   const handleSavePdf = useCallback(async () => {
     if (!originalBytes) return;
     setIsSaving(true);
@@ -487,6 +509,7 @@ export default function App() {
         onClearPage={handleClearPage}
         onOpenFile={() => fileInputRef.current?.click()}
         onSavePdf={() => void handleSavePdf()}
+        onCloseFile={handleCloseFile}
       />
 
       <PdfViewport

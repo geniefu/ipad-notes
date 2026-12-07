@@ -19,6 +19,7 @@ import {
   Trash2,
   Undo2,
   Wand2,
+  X,
 } from 'lucide-react';
 import {
   PRESET_COLORS,
@@ -56,6 +57,7 @@ interface ToolbarProps {
   onClearPage: () => void;
   onOpenFile: () => void;
   onSavePdf: () => void;
+  onCloseFile: () => void;
 }
 
 const TOOL_BUTTONS: { id: ToolType; label: string; icon: React.ReactNode }[] = [
@@ -99,6 +101,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onClearPage,
   onOpenFile,
   onSavePdf,
+  onCloseFile,
 }) => {
   const showColorAndWidth =
     hasDocument && (tool === 'pen' || tool === 'highlighter' || tool === 'line' || tool === 'arrow' || tool === 'rect');
@@ -133,6 +136,18 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             <Download size={18} />
             <span className="btn-text">{isSaving ? '匯出中…' : '存檔 PDF'}</span>
           </button>
+          {hasDocument && (
+            <button
+              type="button"
+              className="tool-btn danger-hover"
+              onClick={onCloseFile}
+              title="關閉目前 PDF 檔案"
+              aria-label="關閉檔案"
+            >
+              <X size={18} />
+              <span className="btn-text">關閉</span>
+            </button>
+          )}
         </div>
 
         {hasDocument && (
