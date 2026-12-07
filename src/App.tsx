@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { registerSW } from 'virtual:pwa-register';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
@@ -159,6 +160,16 @@ export default function App() {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
   }, []);
+
+  // Register PWA Service Worker immediately and notify when offline cache is ready
+  useEffect(() => {
+    registerSW({
+      immediate: true,
+      onOfflineReady() {
+        showToast('離線快取已就緒，現在斷網也能使用');
+      },
+    });
+  }, [showToast]);
 
   useEffect(() => {
     if (!toast) return;
