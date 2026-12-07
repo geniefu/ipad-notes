@@ -21,6 +21,7 @@ import {
   shiftAnnotationsForInsertedPage,
 } from '../pdfExporter';
 import { computePdfPageDimensions, isPdfFile, isSupportedImageFile } from '../imageToPdf';
+import { decodeProjectFile, encodeProjectFile, isProjectFile } from '../projectFile';
 import type { DocumentAnnotations, RectAnnotation, StrokeAnnotation } from '../../types/annotation';
 
 describe('geometry utilities', () => {
@@ -400,5 +401,37 @@ describe('imageToPdf helpers', () => {
     const portrait = computePdfPageDimensions(1500, 3000);
     expect(portrait.height).toBe(842);
     expect(portrait.width).toBeCloseTo(421, 1);
+  });
+});
+
+describe('editable .pdfnote projectFile', () => {
+  it('encodes and decodes PDF bytes and editable annotations losslessly', async () => {
+    expect(isProjectFile({ name: 'lesson1.pdfnote', type: '' })).toBe(true);
+    expect(isProjectFile({ name: 'lesson1.pdf', type: 'application/pdf' })).toBe(false);
+
+    const pdfBytes = await createBlankPdfBytes();
+    const annotations: DocumentAnnotations = {
+      1: [
+        {
+          id: 'cover-1',
+          kind: 'rect',
+          color: '#1e293b',
+          width: 0.004,
+          fillMode: 'solid',
+          start: { x: 0.2, y: 0.3 },
+          end: { x: 0.5, y: 0.4 },
+          rotation: 0.5,
+        },
+      ],
+    };
+
+    const encoded = encodeProjectFile(pdfBytes, annotations, 'lesson1.pdf');
+    const decoded = decodeProjectFile(encoded);
+
+    expect(decoded.fileName).toBe('lesson1.pdf');
+    expect(decoded.annotations).toEqual(annotations);
+    expect(decoded.pdfBytes).toEqual(pdfBytes);
+
+    expect(() => decodeProjectFile(new Uint8Array([1, 2, 3, 4]))).toThrow();
   });
 });

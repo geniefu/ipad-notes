@@ -155,6 +155,16 @@ body,
   background: #1e293b;
 }
 
+.tool-btn.project-save-btn {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(37, 99, 235, 0.25);
+}
+
+.tool-btn.project-save-btn:hover:not(:disabled) {
+  background: #bfdbfe;
+}
+
 .tool-btn.active-green {
   background: var(--success-soft);
   color: var(--success);

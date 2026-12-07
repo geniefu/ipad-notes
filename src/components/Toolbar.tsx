@@ -16,6 +16,7 @@ import {
   Plus,
   Redo2,
   RotateCw,
+  Save,
   Sparkles,
   Square,
   Trash2,
@@ -60,6 +61,7 @@ interface ToolbarProps {
   onClearPage: () => void;
   onOpenFile: () => void;
   onSavePdf: () => void;
+  onSaveProject: () => void;
   onCloseFile: () => void;
   selectedItem: AnnotationItem | null;
   onRotateSelected90: () => void;
@@ -108,6 +110,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onClearPage,
   onOpenFile,
   onSavePdf,
+  onSaveProject,
   onCloseFile,
   selectedItem,
   onRotateSelected90,
@@ -153,7 +156,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         <div className="toolbar-main">
         {/* File actions */}
         <div className="toolbar-group">
-          <button type="button" className="tool-btn" onClick={onOpenFile} title="開啟 PDF 或圖片（可多選）">
+          <button type="button" className="tool-btn" onClick={onOpenFile} title="開啟 PDF、圖片或 .pdfnote 可編輯檔">
             <FolderOpen size={18} />
             <span className="btn-text">開啟</span>
           </button>
@@ -162,11 +165,23 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             className="tool-btn save-btn"
             disabled={!hasDocument || isSaving}
             onClick={onSavePdf}
-            title="合併筆記並儲存 PDF"
+            title="合併筆記並匯出標準 PDF（適合分享或列印）"
           >
             <Download size={18} />
             <span className="btn-text">{isSaving ? '匯出中…' : '存檔 PDF'}</span>
           </button>
+          {hasDocument && (
+            <button
+              type="button"
+              className="tool-btn project-save-btn"
+              disabled={isSaving}
+              onClick={onSaveProject}
+              title="儲存可重新編輯的 .pdfnote 專案檔（日後匯入可繼續修改所有物件）"
+            >
+              <Save size={17} />
+              <span className="btn-text">存可編輯檔</span>
+            </button>
+          )}
           {hasDocument && (
             <button
               type="button"

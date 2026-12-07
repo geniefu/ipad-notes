@@ -29,6 +29,12 @@ import {
   shiftAnnotationsForInsertedPage,
 } from './utils/pdfExporter';
 import { imagesToPdfBytes, isPdfFile, isSupportedImageFile } from './utils/imageToPdf';
+import {
+  decodeProjectFile,
+  encodeProjectFile,
+  isProjectFile,
+  shareOrDownloadProjectBytes,
+} from './utils/projectFile';
 import { MAX_ZOOM, MIN_ZOOM, clamp, rotateAnnotation } from './utils/geometry';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
@@ -302,9 +308,14 @@ export default function App() {
     setSelectedId(null);
   }, [pageNumber]);
 
-  // Load PDF bytes into memory
+  // Load PDF bytes into memory (optionally restoring editable annotations from a .pdfnote project)
   const loadPdfBytes = useCallback(
-    async (rawBytes: Uint8Array, displayName: string, fileSizeForDraft: number) => {
+    async (
+      rawBytes: Uint8Array,
+      displayName: string,
+      fileSizeForDraft: number,
+      initialAnnotations: DocumentAnnotations = {}
+    ) => {
       // Pass a cloned slice to pdf.js because its worker detaches the buffer
       const loadingTask = pdfjsLib.getDocument({ data: rawBytes.slice() });
       const loadedDoc = await loadingTask.promise;
@@ -324,15 +335,34 @@ export default function App() {
       const key = buildDraftKey(displayName, fileSizeForDraft);
       setDraftKey(key);
       void deleteDraftAnnotations(key);
-      setAnnotations({});
+      setAnnotations(initialAnnotations);
     },
     []
   );
 
-  // Load a PDF file or convert 1+ image files into a multi-page PDF
+  // Load a .pdfnote project, a PDF file, or convert 1+ image files into a multi-page PDF
   const loadFiles = useCallback(
     async (fileList: File[]) => {
       if (fileList.length === 0) return;
+
+      const firstProject = fileList.find((f) => isProjectFile(f));
+      if (firstProject) {
+        try {
+          const buffer = await firstProject.arrayBuffer();
+          const decoded = decodeProjectFile(new Uint8Array(buffer));
+          await loadPdfBytes(
+            decoded.pdfBytes,
+            decoded.fileName,
+            firstProject.size,
+            decoded.annotations
+          );
+          showToast('已載入可編輯筆記，所有物件皆可重新修改');
+        } catch (err) {
+          console.error(err);
+          showToast('無法讀取此 .pdfnote 檔案，請確認檔案未損毀');
+        }
+        return;
+      }
 
       const firstPdf = fileList.find((f) => isPdfFile(f));
       if (firstPdf) {
@@ -369,7 +399,7 @@ export default function App() {
         return;
       }
 
-      showToast('請選擇 PDF 或圖片檔案（JPG / PNG / WebP）');
+      showToast('請選擇 PDF、圖片或 .pdfnote 可編輯檔');
     },
     [loadPdfBytes, showToast]
   );
@@ -537,7 +567,7 @@ export default function App() {
     setIsSaving(true);
     try {
       const mergedBytes = await exportAnnotatedPdf(originalBytes, annotations);
-      const baseName = fileName.replace(/\.pdf$/i, '') || 'document';
+      const baseName = fileName.replace(/\.(pdf|pdfnote)$/i, '') || 'document';
       const outcome = await shareOrDownloadPdfBytes(mergedBytes, `${baseName}_筆記.pdf`);
       if (outcome === 'shared') {
         showToast('已完成分享或儲存 PDF');
@@ -547,6 +577,26 @@ export default function App() {
     } catch (err) {
       console.error(err);
       showToast('匯出 PDF 失敗，請重試');
+    } finally {
+      setIsSaving(false);
+    }
+  }, [originalBytes, annotations, fileName, showToast]);
+
+  const handleSaveProject = useCallback(async () => {
+    if (!originalBytes) return;
+    setIsSaving(true);
+    try {
+      const baseName = fileName.replace(/\.(pdf|pdfnote)$/i, '') || 'document';
+      const projectBytes = encodeProjectFile(originalBytes, annotations, `${baseName}.pdf`);
+      const outcome = await shareOrDownloadProjectBytes(projectBytes, `${baseName}.pdfnote`);
+      if (outcome === 'shared') {
+        showToast('已儲存可編輯筆記檔 (.pdfnote)');
+      } else if (outcome === 'downloaded') {
+        showToast('已匯出可編輯筆記檔 (.pdfnote)，日後匯入可繼續修改');
+      }
+    } catch (err) {
+      console.error(err);
+      showToast('儲存可編輯檔失敗，請重試');
     } finally {
       setIsSaving(false);
     }
@@ -665,7 +715,7 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept="application/pdf,.pdf,image/*"
+        accept="application/pdf,.pdf,.pdfnote,image/*"
         multiple
         className="hidden-file-input"
         onChange={handleFileInputChange}
@@ -700,6 +750,7 @@ export default function App() {
         onClearPage={handleClearPage}
         onOpenFile={() => fileInputRef.current?.click()}
         onSavePdf={() => void handleSavePdf()}
+        onSaveProject={() => void handleSaveProject()}
         onCloseFile={handleCloseFile}
         selectedItem={selectedItem}
         onRotateSelected90={handleRotateSelected90}
