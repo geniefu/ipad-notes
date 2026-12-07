@@ -12,6 +12,7 @@ import {
   zoomAroundFocalPoint,
 } from '../geometry';
 import { exportAnnotatedPdf, normalizedToPdfPoint } from '../pdfExporter';
+import { computePdfPageDimensions, isPdfFile, isSupportedImageFile } from '../imageToPdf';
 import type { DocumentAnnotations, RectAnnotation, StrokeAnnotation } from '../../types/annotation';
 
 describe('geometry utilities', () => {
@@ -297,5 +298,25 @@ describe('pdfExporter', () => {
 
     const reloaded = await PDFDocument.load(exported);
     expect(reloaded.getPageCount()).toBe(2);
+  });
+});
+
+describe('imageToPdf helpers', () => {
+  it('identifies PDF and supported image files by MIME type or extension', () => {
+    expect(isPdfFile({ name: 'notes.pdf', type: 'application/pdf' })).toBe(true);
+    expect(isPdfFile({ name: 'NOTES.PDF', type: '' })).toBe(true);
+    expect(isSupportedImageFile({ name: 'photo.jpg', type: 'image/jpeg' })).toBe(true);
+    expect(isSupportedImageFile({ name: 'shot.HEIC', type: '' })).toBe(true);
+    expect(isSupportedImageFile({ name: 'doc.pdf', type: 'application/pdf' })).toBe(false);
+  });
+
+  it('normalizes image dimensions to A4 long edge while preserving aspect ratio', () => {
+    const landscape = computePdfPageDimensions(4000, 3000);
+    expect(landscape.width).toBe(842);
+    expect(landscape.height).toBeCloseTo(631.5, 1);
+
+    const portrait = computePdfPageDimensions(1500, 3000);
+    expect(portrait.height).toBe(842);
+    expect(portrait.width).toBeCloseTo(421, 1);
   });
 });

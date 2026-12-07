@@ -1105,10 +1105,10 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
             <Upload size={34} strokeWidth={1.8} />
           </div>
           <h1>極簡 PDF 筆記</h1>
-          <p>專為 iPad 與 Apple Pencil 設計。開啟本機 PDF 即可畫記、局部放大並合併存檔，檔案全程不離機。</p>
+          <p>專為 iPad 與 Apple Pencil 設計。開啟本機 PDF 或單張／多張圖片即可畫記、局部放大並合併存成 PDF，檔案全程不離機。</p>
           <button type="button" className="primary-cta" onClick={onOpenFileClick}>
             <Upload size={18} />
-            開啟 PDF 檔案
+            開啟 PDF 或圖片
           </button>
           <div className="empty-hints">
             <span>Apple Pencil 防誤觸</span>

@@ -153,7 +153,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         <div className="toolbar-main">
         {/* File actions */}
         <div className="toolbar-group">
-          <button type="button" className="tool-btn" onClick={onOpenFile} title="開啟 PDF">
+          <button type="button" className="tool-btn" onClick={onOpenFile} title="開啟 PDF 或圖片（可多選）">
             <FolderOpen size={18} />
             <span className="btn-text">開啟</span>
           </button>

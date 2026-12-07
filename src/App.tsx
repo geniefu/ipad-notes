@@ -19,6 +19,7 @@ import {
   deleteDraftAnnotations,
 } from './utils/draftStorage';
 import { exportAnnotatedPdf, shareOrDownloadPdfBytes } from './utils/pdfExporter';
+import { imagesToPdfBytes, isPdfFile, isSupportedImageFile } from './utils/imageToPdf';
 import { MAX_ZOOM, MIN_ZOOM, clamp, rotateAnnotation } from './utils/geometry';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
@@ -292,44 +293,82 @@ export default function App() {
     setSelectedId(null);
   }, [pageNumber]);
 
-  // Load PDF file into memory + restore draft if available
-  const loadPdfFile = useCallback(
-    async (file: File) => {
-      try {
-        const buffer = await file.arrayBuffer();
-        const rawBytes = new Uint8Array(buffer);
-        // Pass a cloned slice to pdf.js because its worker detaches the buffer
-        const loadingTask = pdfjsLib.getDocument({ data: rawBytes.slice() });
-        const loadedDoc = await loadingTask.promise;
+  // Load PDF bytes into memory
+  const loadPdfBytes = useCallback(
+    async (rawBytes: Uint8Array, displayName: string, fileSizeForDraft: number) => {
+      // Pass a cloned slice to pdf.js because its worker detaches the buffer
+      const loadingTask = pdfjsLib.getDocument({ data: rawBytes.slice() });
+      const loadedDoc = await loadingTask.promise;
 
-        setPdfDoc((prev) => {
-          prev?.destroy();
-          return loadedDoc;
-        });
-        setOriginalBytes(rawBytes);
-        setFileName(file.name);
-        setNumPages(loadedDoc.numPages);
-        setPageNumber(1);
-        setSelectedId(null);
-        setUndoStack([]);
-        setRedoStack([]);
+      setPdfDoc((prev) => {
+        prev?.destroy();
+        return loadedDoc;
+      });
+      setOriginalBytes(rawBytes);
+      setFileName(displayName);
+      setNumPages(loadedDoc.numPages);
+      setPageNumber(1);
+      setSelectedId(null);
+      setUndoStack([]);
+      setRedoStack([]);
 
-        const key = buildDraftKey(file.name, file.size);
-        setDraftKey(key);
-        void deleteDraftAnnotations(key);
-        setAnnotations({});
-      } catch (err) {
-        console.error(err);
-        showToast('無法讀取此 PDF 檔案，請確認檔案未損毀');
-      }
+      const key = buildDraftKey(displayName, fileSizeForDraft);
+      setDraftKey(key);
+      void deleteDraftAnnotations(key);
+      setAnnotations({});
     },
-    [showToast]
+    []
+  );
+
+  // Load a PDF file or convert 1+ image files into a multi-page PDF
+  const loadFiles = useCallback(
+    async (fileList: File[]) => {
+      if (fileList.length === 0) return;
+
+      const firstPdf = fileList.find((f) => isPdfFile(f));
+      if (firstPdf) {
+        try {
+          const buffer = await firstPdf.arrayBuffer();
+          await loadPdfBytes(new Uint8Array(buffer), firstPdf.name, firstPdf.size);
+        } catch (err) {
+          console.error(err);
+          showToast('無法讀取此 PDF 檔案，請確認檔案未損毀');
+        }
+        return;
+      }
+
+      const imageFiles = fileList.filter((f) => isSupportedImageFile(f));
+      if (imageFiles.length > 0) {
+        try {
+          if (imageFiles.length > 1) {
+            showToast(`正在載入 ${imageFiles.length} 張圖片…`);
+          }
+          const pdfBytes = await imagesToPdfBytes(imageFiles);
+          const firstBase = imageFiles[0].name.replace(/\.[^.]+$/, '') || '圖片筆記';
+          const displayName =
+            imageFiles.length === 1
+              ? `${firstBase}.pdf`
+              : `${firstBase}_等${imageFiles.length}張.pdf`;
+          await loadPdfBytes(pdfBytes, displayName, pdfBytes.byteLength);
+          if (imageFiles.length > 1) {
+            showToast(`已載入 ${imageFiles.length} 張圖片，可翻頁畫記並存成 PDF`);
+          }
+        } catch (err) {
+          console.error(err);
+          showToast('無法讀取圖片檔案，請確認圖片格式是否受支援');
+        }
+        return;
+      }
+
+      showToast('請選擇 PDF 或圖片檔案（JPG / PNG / WebP）');
+    },
+    [loadPdfBytes, showToast]
   );
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      void loadPdfFile(file);
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    if (files.length > 0) {
+      void loadFiles(files);
     }
     e.target.value = '';
   };
@@ -519,9 +558,9 @@ export default function App() {
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    const file = e.dataTransfer.files?.[0];
-    if (file && file.type === 'application/pdf') {
-      void loadPdfFile(file);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length > 0) {
+      void loadFiles(files);
     }
   };
 
@@ -534,7 +573,8 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept="application/pdf,.pdf"
+        accept="application/pdf,.pdf,image/*"
+        multiple
         className="hidden-file-input"
         onChange={handleFileInputChange}
       />
