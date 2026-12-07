@@ -86,6 +86,93 @@ body,
   background: var(--surface);
 }
 
+.dropdown-trigger .chevron-icon {
+  opacity: 0.65;
+  margin-left: -2px;
+}
+
+.toolbar-dropdown-menu {
+  position: fixed;
+  z-index: 70;
+  min-width: 224px;
+  padding: 6px;
+  background: rgba(255, 255, 255, 0.98);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dropdown-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.dropdown-item:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.dropdown-item.selected {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.dropdown-item.danger {
+  color: var(--danger);
+}
+
+.dropdown-item.danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.dropdown-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.dropdown-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.dropdown-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.dropdown-item-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.2;
+}
+
+.dropdown-item.selected .dropdown-item-desc {
+  color: rgba(37, 99, 235, 0.78);
+}
+
+.dropdown-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 6px;
+}
+
 .toolbar-main::-webkit-scrollbar {
   display: none;
 }
@@ -969,12 +1056,20 @@ body,
   .tool-btn .btn-text {
     display: none;
   }
+  .tool-btn .btn-text.always-show {
+    display: inline;
+  }
   .tool-btn {
     width: 38px;
     padding: 0;
   }
+  .tool-btn.dropdown-trigger {
+    width: auto;
+    padding: 0 8px;
+  }
   .tool-btn.save-btn,
-  .tool-btn.pencil-toggle {
+  .tool-btn.pencil-toggle,
+  .tool-btn.active-green {
     width: auto;
     padding: 0 10px;
   }
