@@ -19,16 +19,23 @@ import {
   drawAnnotation,
   drawEraserCursor,
   drawLaserTrail,
+  drawSelectionOverlay,
   drawStrokeSegment,
 } from '../utils/canvasRenderer';
 import {
   MAX_ZOOM,
   MIN_ZOOM,
+  type SelectionHandleKind,
   clamp,
   computeZoomToBox,
   constrainToSquare,
+  getSelectionBoxMetrics,
   hitTestAnnotation,
+  hitTestSelectionHandle,
+  resizeAnnotationByCorner,
+  rotateAnnotation,
   screenToNormalized,
+  translateAnnotation,
   zoomAroundFocalPoint,
 } from '../utils/geometry';
 import { MAX_CANVAS_DIM, usePdfPageRenderer } from '../hooks/usePdfPageRenderer';
@@ -47,6 +54,10 @@ interface PdfViewportProps {
   pencilOnly: boolean;
   viewport: ViewportTransform;
   onViewportChange: (next: ViewportTransform) => void;
+  selectedId: string | null;
+  onSelectAnnotation: (id: string | null) => void;
+  onUpdateAnnotation: (item: AnnotationItem) => void;
+  onBasePageSizeChange?: (size: PageSize) => void;
   onAddAnnotation: (item: AnnotationItem) => void;
   onEraseAnnotations: (ids: string[]) => void;
   onPageChange: (nextPage: number) => void;
@@ -72,6 +83,10 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   pencilOnly,
   viewport,
   onViewportChange,
+  selectedId,
+  onSelectAnnotation,
+  onUpdateAnnotation,
+  onBasePageSizeChange,
   onAddAnnotation,
   onEraseAnnotations,
   onPageChange,
@@ -91,6 +106,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   }));
   const [settledScale, setSettledScale] = useState<number>(1);
   const [hiddenErasedIds, setHiddenErasedIds] = useState<Set<string>>(() => new Set());
+  const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
   const [isEditingPage, setIsEditingPage] = useState<boolean>(false);
   const [pageInputValue, setPageInputValue] = useState<string>('');
 
@@ -127,6 +143,18 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     boxEnd: NormalizedPoint | null;
     eraserPos: NormalizedPoint | null;
     erasedIds: Set<string>;
+  } | null>(null);
+
+  const transformStateRef = useRef<{
+    pointerId: number;
+    itemId: string;
+    handle: SelectionHandleKind;
+    originalItem: AnnotationItem;
+    previewItem: AnnotationItem;
+    startPoint: NormalizedPoint;
+    centerPx: { x: number; y: number };
+    startAngle: number;
+    hasChanged: boolean;
   } | null>(null);
 
   const laserPointsRef = useRef<LaserPoint[]>([]);
@@ -201,6 +229,10 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   });
 
   useEffect(() => {
+    onBasePageSizeChange?.(basePageSize);
+  }, [basePageSize, onBasePageSizeChange]);
+
+  useEffect(() => {
     onResetZoomRequestRef.current = () => {
       fitPageToContainer(
         basePageSize.width,
@@ -239,11 +271,13 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     if (!ctx) return;
 
     const visibleItems =
-      hiddenErasedIds.size > 0
-        ? annotations.filter((item) => !hiddenErasedIds.has(item.id))
+      hiddenErasedIds.size > 0 || draggingItemId !== null
+        ? annotations.filter(
+            (item) => !hiddenErasedIds.has(item.id) && item.id !== draggingItemId
+          )
         : annotations;
     drawAllAnnotations(ctx, visibleItems, pixelW, pixelH);
-  }, [annotations, basePageSize, settledScale, hiddenErasedIds]);
+  }, [annotations, basePageSize, settledScale, hiddenErasedIds, draggingItemId]);
 
   // Match live overlay canvas resolution to settledScale so zoomed-in writing stays razor sharp
   const ensureLiveCanvasSize = useCallback(() => {
@@ -278,6 +312,31 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     const ds = drawStateRef.current;
     if (ds?.draftItem) {
       drawAnnotation(ctx, ds.draftItem, canvas.width, canvas.height);
+    }
+
+    const ts = transformStateRef.current;
+    if (ts) {
+      drawAnnotation(ctx, ts.previewItem, canvas.width, canvas.height);
+      drawSelectionOverlay(
+        ctx,
+        ts.previewItem,
+        basePageSize,
+        viewportRef.current.scale,
+        canvas.width,
+        canvas.height
+      );
+    } else if (tool === 'select' && selectedId) {
+      const selectedItem = annotations.find((a) => a.id === selectedId);
+      if (selectedItem) {
+        drawSelectionOverlay(
+          ctx,
+          selectedItem,
+          basePageSize,
+          viewportRef.current.scale,
+          canvas.width,
+          canvas.height
+        );
+      }
     }
 
     if (ds?.mode === 'eraser' && ds.eraserPos) {
@@ -317,7 +376,18 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         laserPointsRef.current = [];
       }
     }
-  }, [ensureLiveCanvasSize, basePageSize.width, viewportRef]);
+  }, [ensureLiveCanvasSize, basePageSize, viewportRef, tool, selectedId, annotations]);
+
+  // Keep selection handles rendered and crisp whenever selection, zoom, or annotations change
+  useEffect(() => {
+    if (!pdfDoc) return;
+    if (transformStateRef.current || drawStateRef.current) return;
+    if (tool === 'select' && selectedId) {
+      renderLiveOverlay();
+    } else if (laserPointsRef.current.length === 0) {
+      clearLiveCanvas();
+    }
+  }, [pdfDoc, tool, selectedId, annotations, basePageSize, viewport.scale, settledScale, renderLiveOverlay, clearLiveCanvas]);
 
   const scheduleLiveOverlayRender = useCallback(() => {
     if (liveOverlayRafRef.current !== null) return;
@@ -362,9 +432,11 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
       if (activeTouchesRef.current.size === 2) {
-        // Cancel any ongoing single-finger draw/pan and start pinch zoom
+        // Cancel any ongoing single-finger draw/pan/transform and start pinch zoom
         drawStateRef.current = null;
+        transformStateRef.current = null;
         panStateRef.current = null;
+        if (draggingItemId !== null) setDraggingItemId(null);
         if (hiddenErasedIds.size > 0) setHiddenErasedIds(new Set());
         clearLiveCanvas();
 
@@ -410,6 +482,69 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     }
 
     const pt = screenToNormalized(e.clientX, e.clientY, pageRect, e.pressure);
+
+    if (tool === 'select') {
+      const currentSelected = selectedId
+        ? annotations.find((a) => a.id === selectedId) ?? null
+        : null;
+
+      let targetItem: AnnotationItem | null = null;
+      let handle: SelectionHandleKind | null = null;
+
+      if (currentSelected) {
+        handle = hitTestSelectionHandle(
+          currentSelected,
+          pt,
+          basePageSize,
+          viewportRef.current.scale
+        );
+        if (handle) {
+          targetItem = currentSelected;
+        }
+      }
+
+      if (!targetItem) {
+        const hitTol = 14 / Math.max(0.5, viewportRef.current.scale);
+        for (let i = annotations.length - 1; i >= 0; i--) {
+          if (hitTestAnnotation(annotations[i], pt, basePageSize, hitTol)) {
+            targetItem = annotations[i];
+            handle = 'move';
+            break;
+          }
+        }
+      }
+
+      if (!targetItem || !handle) {
+        if (selectedId !== null) onSelectAnnotation(null);
+        clearLiveCanvas();
+        return;
+      }
+
+      if (targetItem.id !== selectedId) {
+        onSelectAnnotation(targetItem.id);
+      }
+
+      const box = getSelectionBoxMetrics(targetItem, basePageSize);
+      const startAngle = Math.atan2(
+        pt.y * basePageSize.height - box.cy,
+        pt.x * basePageSize.width - box.cx
+      );
+
+      transformStateRef.current = {
+        pointerId: e.pointerId,
+        itemId: targetItem.id,
+        handle,
+        originalItem: targetItem,
+        previewItem: targetItem,
+        startPoint: pt,
+        centerPx: { x: box.cx, y: box.cy },
+        startAngle,
+        hasChanged: false,
+      };
+      setDraggingItemId(targetItem.id);
+      renderLiveOverlay();
+      return;
+    }
 
     if (tool === 'laser') {
       drawStateRef.current = {
@@ -586,6 +721,58 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       return;
     }
 
+    // Active selection transform (move / resize / rotate / line-arrow endpoints)
+    const ts = transformStateRef.current;
+    if (ts && ts.pointerId === e.pointerId) {
+      const pageRect = getPageRect();
+      if (!pageRect) return;
+      const pt = screenToNormalized(e.clientX, e.clientY, pageRect);
+
+      if (ts.handle === 'move') {
+        ts.previewItem = translateAnnotation(
+          ts.originalItem,
+          pt.x - ts.startPoint.x,
+          pt.y - ts.startPoint.y
+        );
+      } else if (
+        (ts.handle === 'start' || ts.handle === 'end') &&
+        (ts.originalItem.kind === 'line' || ts.originalItem.kind === 'arrow')
+      ) {
+        ts.previewItem = {
+          ...ts.originalItem,
+          [ts.handle]: { x: pt.x, y: pt.y },
+        };
+      } else if (ts.handle === 'rotate') {
+        const currAngle = Math.atan2(
+          pt.y * basePageSize.height - ts.centerPx.y,
+          pt.x * basePageSize.width - ts.centerPx.x
+        );
+        let delta = currAngle - ts.startAngle;
+        if (e.shiftKey) {
+          const snap = Math.PI / 12; // 15-degree increments
+          delta = Math.round(delta / snap) * snap;
+        }
+        ts.previewItem = rotateAnnotation(ts.originalItem, delta, basePageSize);
+      } else if (
+        ts.handle === 'nw' ||
+        ts.handle === 'ne' ||
+        ts.handle === 'se' ||
+        ts.handle === 'sw'
+      ) {
+        ts.previewItem = resizeAnnotationByCorner(
+          ts.originalItem,
+          ts.handle,
+          pt,
+          basePageSize,
+          e.shiftKey
+        );
+      }
+
+      ts.hasChanged = true;
+      scheduleLiveOverlayRender();
+      return;
+    }
+
     const ds = drawStateRef.current;
     if (!ds || ds.pointerId !== e.pointerId) return;
 
@@ -694,6 +881,17 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       commitViewportNow();
     }
 
+    const ts = transformStateRef.current;
+    if (ts && ts.pointerId === e.pointerId) {
+      if (ts.hasChanged) {
+        onUpdateAnnotation(ts.previewItem);
+      }
+      transformStateRef.current = null;
+      setDraggingItemId(null);
+      renderLiveOverlay();
+      return;
+    }
+
     const ds = drawStateRef.current;
     if (!ds || ds.pointerId !== e.pointerId) return;
 
@@ -770,13 +968,15 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   }
 
   const cursorClass =
-    tool === 'pan'
-      ? 'cursor-grab'
-      : tool === 'zoom-box'
-        ? 'cursor-zoom-in'
-        : tool === 'eraser'
-          ? 'cursor-eraser'
-          : 'cursor-crosshair';
+    tool === 'select'
+      ? 'cursor-default'
+      : tool === 'pan'
+        ? 'cursor-grab'
+        : tool === 'zoom-box'
+          ? 'cursor-zoom-in'
+          : tool === 'eraser'
+            ? 'cursor-eraser'
+            : 'cursor-crosshair';
 
   return (
     <div

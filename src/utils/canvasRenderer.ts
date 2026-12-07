@@ -2,9 +2,11 @@ import type {
   AnnotationItem,
   LaserPoint,
   LineAnnotation,
+  PageSize,
   RectAnnotation,
   StrokeAnnotation,
 } from '../types/annotation';
+import { getSelectionBoxMetrics, getSelectionHandles } from './geometry';
 
 export const LASER_TTL_MS = 1200;
 
@@ -232,6 +234,14 @@ function drawRect(
   const w = Math.abs(item.end.x - item.start.x) * width;
   const h = Math.abs(item.end.y - item.start.y) * height;
   const lineW = Math.max(1.5, item.width * width);
+  const rot = item.rotation ?? 0;
+
+  ctx.save();
+  if (rot !== 0) {
+    ctx.translate(x + w / 2, y + h / 2);
+    ctx.rotate(rot);
+    ctx.translate(-(x + w / 2), -(y + h / 2));
+  }
 
   if (item.fillMode === 'translucent') {
     ctx.save();
@@ -256,6 +266,117 @@ function drawRect(
     ctx.globalAlpha = 1;
     ctx.strokeRect(x, y, w, h);
   }
+  ctx.restore();
+}
+
+/**
+ * Draw selection bounding box, resize corners, rotation stem, or line/arrow endpoints
+ * on the live canvas with scale-compensated crisp handles.
+ */
+export function drawSelectionOverlay(
+  ctx: CanvasRenderingContext2D,
+  item: AnnotationItem,
+  basePageSize: PageSize,
+  viewportScale: number,
+  canvasWidth: number,
+  canvasHeight: number
+): void {
+  const scaleX = canvasWidth / Math.max(1, basePageSize.width);
+  const scaleY = canvasHeight / Math.max(1, basePageSize.height);
+  const uiUnit = scaleX / Math.max(0.5, viewportScale);
+  const handleR = 6.5 * uiUnit;
+  const strokeW = 1.6 * uiUnit;
+
+  ctx.save();
+
+  if (item.kind === 'line' || item.kind === 'arrow') {
+    const handles = getSelectionHandles(item, basePageSize, viewportScale);
+    const startH = handles.find((h) => h.kind === 'start');
+    const endH = handles.find((h) => h.kind === 'end');
+    if (startH && endH) {
+      ctx.beginPath();
+      ctx.moveTo(startH.x * scaleX, startH.y * scaleY);
+      ctx.lineTo(endH.x * scaleX, endH.y * scaleY);
+      ctx.strokeStyle = 'rgba(37, 99, 235, 0.55)';
+      ctx.lineWidth = strokeW;
+      ctx.setLineDash([5 * uiUnit, 4 * uiUnit]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (const h of [startH, endH]) {
+        ctx.beginPath();
+        ctx.arc(h.x * scaleX, h.y * scaleY, handleR * 1.15, 0, Math.PI * 2);
+        ctx.fillStyle = h.kind === 'end' ? '#2563eb' : '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 2 * uiUnit;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Stroke or Rect: rotated bounding box + 4 corners + top rotate handle
+  const box = getSelectionBoxMetrics(item, basePageSize);
+  const cx = box.cx * scaleX;
+  const cy = box.cy * scaleY;
+  const bw = box.width * scaleX;
+  const bh = box.height * scaleY;
+  const rotateStem = 26 * uiUnit;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(box.rotation);
+
+  // Dashed selection outline
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = strokeW;
+  ctx.setLineDash([6 * uiUnit, 4 * uiUnit]);
+  ctx.strokeRect(-bw / 2, -bh / 2, bw, bh);
+  ctx.setLineDash([]);
+
+  // Stem to rotation handle
+  ctx.beginPath();
+  ctx.moveTo(0, -bh / 2);
+  ctx.lineTo(0, -bh / 2 - rotateStem);
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = strokeW;
+  ctx.stroke();
+
+  // Rotation handle (circle)
+  ctx.beginPath();
+  ctx.arc(0, -bh / 2 - rotateStem, handleR * 1.15, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = 2 * uiUnit;
+  ctx.stroke();
+
+  // Inner dot in rotation handle
+  ctx.beginPath();
+  ctx.arc(0, -bh / 2 - rotateStem, handleR * 0.38, 0, Math.PI * 2);
+  ctx.fillStyle = '#2563eb';
+  ctx.fill();
+
+  // 4 corner resize handles
+  const corners = [
+    [-bw / 2, -bh / 2],
+    [bw / 2, -bh / 2],
+    [bw / 2, bh / 2],
+    [-bw / 2, bh / 2],
+  ];
+  const sq = handleR * 1.6;
+  for (const [kx, ky] of corners) {
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = 2 * uiUnit;
+    ctx.fillRect(kx - sq / 2, ky - sq / 2, sq, sq);
+    ctx.strokeRect(kx - sq / 2, ky - sq / 2, sq, sq);
+  }
+
+  ctx.restore();
+  ctx.restore();
 }
 
 /**

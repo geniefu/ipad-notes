@@ -4,8 +4,11 @@ import {
   computeZoomToBox,
   constrainToSquare,
   hitTestAnnotation,
+  resizeAnnotationByCorner,
+  rotateAnnotation,
   screenToNormalized,
   simplifyStrokePoints,
+  translateAnnotation,
   zoomAroundFocalPoint,
 } from '../geometry';
 import { exportAnnotatedPdf, normalizedToPdfPoint } from '../pdfExporter';
@@ -132,6 +135,40 @@ describe('geometry utilities', () => {
     const keptPressure = simplifyStrokePoints(pressureSpike, 0.001, true);
     expect(keptPressure.length).toBe(3);
   });
+
+  it('translates, resizes, rotates annotations and hit-tests rotated rectangles accurately', () => {
+    const pageSize = { width: 1000, height: 1000 };
+    const rect: RectAnnotation = {
+      id: 'r-xform',
+      kind: 'rect',
+      color: '#2563eb',
+      width: 0.004,
+      fillMode: 'solid',
+      start: { x: 0.3, y: 0.4 },
+      end: { x: 0.7, y: 0.6 }, // 400x200 centered at (500, 500)
+    };
+
+    // Translate
+    const moved = translateAnnotation(rect, 0.1, -0.1) as RectAnnotation;
+    expect(moved.start.x).toBeCloseTo(0.4, 5);
+    expect(moved.start.y).toBeCloseTo(0.3, 5);
+
+    // Resize SE corner to expand width & height while NW corner (0.3, 0.4) stays anchored
+    const resized = resizeAnnotationByCorner(rect, 'se', { x: 0.8, y: 0.7 }, pageSize) as RectAnnotation;
+    expect(resized.start.x).toBeCloseTo(0.3, 4);
+    expect(resized.start.y).toBeCloseTo(0.4, 4);
+    expect(resized.end.x).toBeCloseTo(0.8, 4);
+    expect(resized.end.y).toBeCloseTo(0.7, 4);
+
+    // Rotate 90 degrees -> now spans 200 wide x 400 tall centered at (500, 500)
+    const rotated = rotateAnnotation(rect, Math.PI / 2, pageSize) as RectAnnotation;
+    expect(rotated.rotation).toBeCloseTo(Math.PI / 2, 5);
+    // Point at (0.5, 0.35) was outside unrotated rect (y in [0.4, 0.6]) but IS inside 90-deg rotated rect (y in [0.3, 0.7])
+    expect(hitTestAnnotation(rect, { x: 0.5, y: 0.35 }, pageSize, 2)).toBe(false);
+    expect(hitTestAnnotation(rotated, { x: 0.5, y: 0.35 }, pageSize, 2)).toBe(true);
+    // Point at (0.65, 0.5) was inside unrotated rect but is OUTSIDE 90-deg rotated rect (x in [0.4, 0.6])
+    expect(hitTestAnnotation(rotated, { x: 0.65, y: 0.5 }, pageSize, 2)).toBe(false);
+  });
 });
 
 describe('pdfExporter', () => {
@@ -241,6 +278,16 @@ describe('pdfExporter', () => {
           fillMode: 'translucent',
           start: { x: 0.6, y: 0.2 },
           end: { x: 0.85, y: 0.45 },
+        },
+        {
+          id: 'r2-rot',
+          kind: 'rect',
+          color: '#9333ea',
+          width: 0.004,
+          fillMode: 'outline',
+          start: { x: 0.2, y: 0.6 },
+          end: { x: 0.45, y: 0.75 },
+          rotation: Math.PI / 4,
         },
       ],
     };

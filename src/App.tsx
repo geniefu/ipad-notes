@@ -9,6 +9,7 @@ import {
   STROKE_WIDTH_PRESETS,
   type AnnotationItem,
   type DocumentAnnotations,
+  type PageSize,
   type RectFillMode,
   type ToolType,
   type ViewportTransform,
@@ -18,7 +19,7 @@ import {
   deleteDraftAnnotations,
 } from './utils/draftStorage';
 import { exportAnnotatedPdf, shareOrDownloadPdfBytes } from './utils/pdfExporter';
-import { MAX_ZOOM, MIN_ZOOM, clamp } from './utils/geometry';
+import { MAX_ZOOM, MIN_ZOOM, clamp, rotateAnnotation } from './utils/geometry';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
 
@@ -114,6 +115,7 @@ function loadUserPrefs(): UserPrefs {
 export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resetZoomRef = useRef<(() => void) | null>(null);
+  const basePageSizeRef = useRef<PageSize>({ width: 612, height: 792 });
 
   const [initialPrefs] = useState<UserPrefs>(() => loadUserPrefs());
 
@@ -142,6 +144,7 @@ export default function App() {
   });
 
   const [annotations, setAnnotations] = useState<DocumentAnnotations>({});
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<HistoryEntry[]>([]);
   const [redoStack, setRedoStack] = useState<HistoryEntry[]>([]);
 
@@ -188,32 +191,110 @@ export default function App() {
   const activeColor = tool === 'highlighter' ? highlighterColor : inkColor;
   const activeWidthBucket = getWidthBucket(tool);
   const activeStrokeWidth = toolWidths[activeWidthBucket];
+  const currentPageAnnotations = annotations[pageNumber] ?? [];
+  const selectedItem =
+    tool === 'select' && selectedId
+      ? currentPageAnnotations.find((item) => item.id === selectedId) ?? null
+      : null;
+
+  const commitPageChange = useCallback(
+    (page: number, updater: (current: AnnotationItem[]) => AnnotationItem[]) => {
+      setAnnotations((prev) => {
+        const current = prev[page] ?? [];
+        const next = updater(current);
+        if (next === current) return prev;
+        setUndoStack((u) => [...u.slice(-49), { page, prevItems: current, nextItems: next }]);
+        setRedoStack([]);
+        return { ...prev, [page]: next };
+      });
+    },
+    []
+  );
+
+  const handleUpdateAnnotation = useCallback(
+    (updated: AnnotationItem) => {
+      commitPageChange(pageNumber, (cur) =>
+        cur.map((item) => (item.id === updated.id ? updated : item))
+      );
+    },
+    [commitPageChange, pageNumber]
+  );
 
   const handleSelectColor = useCallback(
     (nextColor: string) => {
+      if (selectedItem) {
+        handleUpdateAnnotation({ ...selectedItem, color: nextColor });
+        return;
+      }
       if (tool === 'highlighter') {
         setHighlighterColor(nextColor);
       } else {
         setInkColor(nextColor);
       }
     },
-    [tool]
+    [tool, selectedItem, handleUpdateAnnotation]
   );
 
   const handleSelectWidth = useCallback(
     (nextWidth: number) => {
+      if (selectedItem) {
+        const appliedWidth =
+          selectedItem.kind === 'highlighter' ? nextWidth * 3.6 : nextWidth;
+        handleUpdateAnnotation({ ...selectedItem, width: appliedWidth });
+        return;
+      }
       const bucket = getWidthBucket(tool);
       setToolWidths((prev) => ({ ...prev, [bucket]: nextWidth }));
     },
-    [tool]
+    [tool, selectedItem, handleUpdateAnnotation]
   );
+
+  const handleSelectRectFillMode = useCallback(
+    (mode: RectFillMode) => {
+      if (selectedItem && selectedItem.kind === 'rect') {
+        handleUpdateAnnotation({ ...selectedItem, fillMode: mode });
+        return;
+      }
+      setRectFillMode(mode);
+    },
+    [selectedItem, handleUpdateAnnotation]
+  );
+
+  const handleRotateSelected90 = useCallback(() => {
+    if (!selectedItem) return;
+    const rotated = rotateAnnotation(selectedItem, Math.PI / 2, basePageSizeRef.current);
+    handleUpdateAnnotation(rotated);
+  }, [selectedItem, handleUpdateAnnotation]);
+
+  const handleFlipSelectedArrow = useCallback(() => {
+    if (!selectedItem || selectedItem.kind !== 'arrow') return;
+    handleUpdateAnnotation({
+      ...selectedItem,
+      start: selectedItem.end,
+      end: selectedItem.start,
+    });
+  }, [selectedItem, handleUpdateAnnotation]);
+
+  const handleDeleteSelected = useCallback(() => {
+    if (!selectedId) return;
+    commitPageChange(pageNumber, (cur) => cur.filter((item) => item.id !== selectedId));
+    setSelectedId(null);
+  }, [selectedId, pageNumber, commitPageChange]);
 
   const handleSelectTool = useCallback((nextTool: ToolType) => {
     setTool(nextTool);
+    if (nextTool !== 'select') {
+      setSelectedId(null);
+    }
     if (nextTool !== 'zoom-box' && nextTool !== 'pan') {
       setLastDrawTool(nextTool);
     }
   }, []);
+
+  // Clear selection when switching pages
+  useEffect(() => {
+    setSelectedId(null);
+  }, [pageNumber]);
 
   // Load PDF file into memory + restore draft if available
   const loadPdfFile = useCallback(
@@ -233,6 +314,7 @@ export default function App() {
         setFileName(file.name);
         setNumPages(loadedDoc.numPages);
         setPageNumber(1);
+        setSelectedId(null);
         setUndoStack([]);
         setRedoStack([]);
 
@@ -255,20 +337,6 @@ export default function App() {
     }
     e.target.value = '';
   };
-
-  const commitPageChange = useCallback(
-    (page: number, updater: (current: AnnotationItem[]) => AnnotationItem[]) => {
-      setAnnotations((prev) => {
-        const current = prev[page] ?? [];
-        const next = updater(current);
-        if (next === current) return prev;
-        setUndoStack((u) => [...u.slice(-49), { page, prevItems: current, nextItems: next }]);
-        setRedoStack([]);
-        return { ...prev, [page]: next };
-      });
-    },
-    []
-  );
 
   const handleAddAnnotation = useCallback(
     (item: AnnotationItem) => {
@@ -329,6 +397,7 @@ export default function App() {
     setPageNumber(1);
     setNumPages(0);
     setAnnotations({});
+    setSelectedId(null);
     setUndoStack([]);
     setRedoStack([]);
     setToolbarCollapsed(false);
@@ -408,7 +477,14 @@ export default function App() {
 
       if (!pdfDoc) return;
 
-      if (e.key === 'ArrowLeft' && pageNumber > 1) {
+      if (e.key === 'Escape' && selectedId) {
+        setSelectedId(null);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+        e.preventDefault();
+        handleDeleteSelected();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && key === 'v') {
+        handleSelectTool('select');
+      } else if (e.key === 'ArrowLeft' && pageNumber > 1) {
         setPageNumber((p) => Math.max(1, p - 1));
       } else if (e.key === 'ArrowRight' && pageNumber < numPages) {
         setPageNumber((p) => Math.min(numPages, p + 1));
@@ -439,6 +515,8 @@ export default function App() {
     handleSavePdf,
     handleZoomStep,
     handleSelectTool,
+    handleDeleteSelected,
+    selectedId,
     pageNumber,
     numPages,
   ]);
@@ -483,7 +561,7 @@ export default function App() {
         onSelectTool={handleSelectTool}
         onSelectColor={handleSelectColor}
         onSelectWidth={handleSelectWidth}
-        onSelectRectFillMode={setRectFillMode}
+        onSelectRectFillMode={handleSelectRectFillMode}
         onToggleLockSquare={() => setLockSquare((v) => !v)}
         onTogglePencilOnly={() => setPencilOnly((v) => !v)}
         onZoomIn={() => handleZoomStep(1.25)}
@@ -495,13 +573,17 @@ export default function App() {
         onOpenFile={() => fileInputRef.current?.click()}
         onSavePdf={() => void handleSavePdf()}
         onCloseFile={handleCloseFile}
+        selectedItem={selectedItem}
+        onRotateSelected90={handleRotateSelected90}
+        onFlipSelectedArrow={handleFlipSelectedArrow}
+        onDeleteSelected={handleDeleteSelected}
       />
 
       <PdfViewport
         pdfDoc={pdfDoc}
         pageNumber={pageNumber}
         numPages={numPages}
-        annotations={annotations[pageNumber] ?? []}
+        annotations={currentPageAnnotations}
         tool={tool}
         color={activeColor}
         strokeWidth={activeStrokeWidth}
@@ -510,6 +592,12 @@ export default function App() {
         pencilOnly={pencilOnly}
         viewport={viewport}
         onViewportChange={setViewport}
+        selectedId={selectedId}
+        onSelectAnnotation={setSelectedId}
+        onUpdateAnnotation={handleUpdateAnnotation}
+        onBasePageSizeChange={(size) => {
+          basePageSizeRef.current = size;
+        }}
         onAddAnnotation={handleAddAnnotation}
         onEraseAnnotations={handleEraseAnnotations}
         onPageChange={setPageNumber}

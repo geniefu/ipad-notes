@@ -1,6 +1,6 @@
 import { LineCapStyle, PDFDocument, rgb } from 'pdf-lib';
 import type { AnnotationItem, DocumentAnnotations } from '../types/annotation';
-import { simplifyStrokePoints } from './geometry';
+import { getRotatedRectCornersNormalized, simplifyStrokePoints } from './geometry';
 
 export function hexToPdfRgb(hex: string) {
   const clean = hex.replace('#', '');
@@ -265,13 +265,53 @@ function drawItemOnPdfPage(
   }
 
   if (item.kind === 'rect') {
+    const borderWidth = Math.max(1, item.width * visualW);
+    const rot = item.rotation ?? 0;
+
+    if (rot !== 0) {
+      const rotNorm = ((rotation % 360) + 360) % 360;
+      const visualH = rotNorm === 90 || rotNorm === 270 ? rawW : rawH;
+      const corners = getRotatedRectCornersNormalized(item, { width: visualW, height: visualH });
+      const pdfCorners = corners.map((c) =>
+        normalizedToPdfPoint(c.x, c.y, rawW, rawH, rotation, offsetX, offsetY)
+      );
+      const svgPath = `M ${pdfCorners[0].x.toFixed(2)} ${(-pdfCorners[0].y).toFixed(2)} L ${pdfCorners[1].x.toFixed(2)} ${(-pdfCorners[1].y).toFixed(2)} L ${pdfCorners[2].x.toFixed(2)} ${(-pdfCorners[2].y).toFixed(2)} L ${pdfCorners[3].x.toFixed(2)} ${(-pdfCorners[3].y).toFixed(2)} Z`;
+
+      if (item.fillMode === 'translucent') {
+        page.drawSvgPath(svgPath, {
+          x: 0,
+          y: 0,
+          color,
+          opacity: 0.28,
+          borderColor: color,
+          borderWidth,
+          borderOpacity: 0.95,
+        });
+      } else if (item.fillMode === 'solid') {
+        page.drawSvgPath(svgPath, {
+          x: 0,
+          y: 0,
+          color,
+          opacity: 1,
+        });
+      } else {
+        page.drawSvgPath(svgPath, {
+          x: 0,
+          y: 0,
+          borderColor: color,
+          borderWidth,
+          borderOpacity: 1,
+        });
+      }
+      return;
+    }
+
     const p1 = normalizedToPdfPoint(item.start.x, item.start.y, rawW, rawH, rotation, offsetX, offsetY);
     const p2 = normalizedToPdfPoint(item.end.x, item.end.y, rawW, rawH, rotation, offsetX, offsetY);
     const x = Math.min(p1.x, p2.x);
     const y = Math.min(p1.y, p2.y);
     const width = Math.abs(p2.x - p1.x);
     const height = Math.abs(p2.y - p1.y);
-    const borderWidth = Math.max(1, item.width * visualW);
 
     if (item.fillMode === 'translucent') {
       page.drawRectangle({

@@ -1,4 +1,5 @@
 export type ToolType =
+  | 'select'
   | 'pen'
   | 'highlighter'
   | 'line'
@@ -48,6 +49,8 @@ export interface RectAnnotation {
   fillMode: RectFillMode;
   start: NormalizedPoint;
   end: NormalizedPoint;
+  /** Clockwise rotation in radians around the rectangle center in visual page space */
+  rotation?: number;
 }
 
 export type AnnotationItem = StrokeAnnotation | LineAnnotation | RectAnnotation;

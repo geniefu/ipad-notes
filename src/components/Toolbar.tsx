@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ArrowLeftRight,
   ArrowUpRight,
   ChevronDown,
   ChevronUp,
@@ -10,9 +11,11 @@ import {
   Highlighter,
   Maximize2,
   Minus,
+  MousePointer2,
   Pen,
   Plus,
   Redo2,
+  RotateCw,
   ScanSearch,
   Sparkles,
   Square,
@@ -24,6 +27,7 @@ import {
 import {
   PRESET_COLORS,
   STROKE_WIDTH_PRESETS,
+  type AnnotationItem,
   type RectFillMode,
   type ToolType,
 } from '../types/annotation';
@@ -58,9 +62,14 @@ interface ToolbarProps {
   onOpenFile: () => void;
   onSavePdf: () => void;
   onCloseFile: () => void;
+  selectedItem: AnnotationItem | null;
+  onRotateSelected90: () => void;
+  onFlipSelectedArrow: () => void;
+  onDeleteSelected: () => void;
 }
 
 const TOOL_BUTTONS: { id: ToolType; label: string; icon: React.ReactNode }[] = [
+  { id: 'select', label: '選取', icon: <MousePointer2 size={18} /> },
   { id: 'pen', label: '原子筆', icon: <Pen size={18} /> },
   { id: 'highlighter', label: '螢光筆', icon: <Highlighter size={18} /> },
   { id: 'line', label: '直線', icon: <Minus size={18} style={{ transform: 'rotate(-45deg)' }} /> },
@@ -102,9 +111,31 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onOpenFile,
   onSavePdf,
   onCloseFile,
+  selectedItem,
+  onRotateSelected90,
+  onFlipSelectedArrow,
+  onDeleteSelected,
 }) => {
+  const isEditingSelected = hasDocument && tool === 'select' && selectedItem !== null;
   const showColorAndWidth =
-    hasDocument && (tool === 'pen' || tool === 'highlighter' || tool === 'line' || tool === 'arrow' || tool === 'rect');
+    hasDocument &&
+    (isEditingSelected ||
+      tool === 'pen' ||
+      tool === 'highlighter' ||
+      tool === 'line' ||
+      tool === 'arrow' ||
+      tool === 'rect');
+
+  const displayColor = isEditingSelected ? selectedItem.color : color;
+  const displayWidth = isEditingSelected
+    ? selectedItem.kind === 'highlighter'
+      ? selectedItem.width / 3.6
+      : selectedItem.width
+    : strokeWidth;
+  const displayRectFillMode =
+    isEditingSelected && selectedItem.kind === 'rect' ? selectedItem.fillMode : rectFillMode;
+  const showRectStyleControls =
+    tool === 'rect' || (isEditingSelected && selectedItem.kind === 'rect');
 
   if (collapsed && hasDocument) {
     return (
@@ -250,7 +281,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         )}
       </div>
 
-      {/* Contextual sub-bar: colors, stroke width, rectangle outline/fill & square lock */}
+      {/* Contextual sub-bar: colors, stroke width, rectangle outline/fill & selected item actions */}
       {showColorAndWidth && (
         <div className="toolbar-sub">
           <div className="sub-group" aria-label="顏色選擇">
@@ -258,7 +289,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               <button
                 key={c.value}
                 type="button"
-                className={`color-dot ${color.toLowerCase() === c.value.toLowerCase() ? 'selected' : ''}`}
+                className={`color-dot ${displayColor.toLowerCase() === c.value.toLowerCase() ? 'selected' : ''}`}
                 style={{ backgroundColor: c.value }}
                 onClick={() => onSelectColor(c.value)}
                 title={c.name}
@@ -268,11 +299,11 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             <label className="custom-color-wrap" title="自訂顏色">
               <input
                 type="color"
-                value={color}
+                value={displayColor}
                 onChange={(e) => onSelectColor(e.target.value)}
                 aria-label="自訂顏色"
               />
-              <span className="custom-color-ring" style={{ backgroundColor: color }} />
+              <span className="custom-color-ring" style={{ backgroundColor: displayColor }} />
             </label>
           </div>
 
@@ -283,7 +314,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               <button
                 key={preset.label}
                 type="button"
-                className={`width-btn ${strokeWidth === preset.value ? 'selected' : ''}`}
+                className={`width-btn ${Math.abs(displayWidth - preset.value) < 0.0005 ? 'selected' : ''}`}
                 onClick={() => onSelectWidth(preset.value)}
                 title={`粗細：${preset.label}`}
               >
@@ -292,49 +323,88 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                   style={{
                     width: `${5 + idx * 3}px`,
                     height: `${5 + idx * 3}px`,
-                    backgroundColor: color,
+                    backgroundColor: displayColor,
                   }}
                 />
               </button>
             ))}
           </div>
 
-          {tool === 'rect' && (
+          {showRectStyleControls && (
             <>
               <div className="sub-divider" />
               <div className="sub-group segmented" aria-label="方框樣式">
                 <button
                   type="button"
-                  className={`seg-btn ${rectFillMode === 'outline' ? 'selected' : ''}`}
+                  className={`seg-btn ${displayRectFillMode === 'outline' ? 'selected' : ''}`}
                   onClick={() => onSelectRectFillMode('outline')}
                 >
                   框線
                 </button>
                 <button
                   type="button"
-                  className={`seg-btn ${rectFillMode === 'translucent' ? 'selected' : ''}`}
+                  className={`seg-btn ${displayRectFillMode === 'translucent' ? 'selected' : ''}`}
                   onClick={() => onSelectRectFillMode('translucent')}
                 >
                   半透明填滿
                 </button>
                 <button
                   type="button"
-                  className={`seg-btn ${rectFillMode === 'solid' ? 'selected' : ''}`}
+                  className={`seg-btn ${displayRectFillMode === 'solid' ? 'selected' : ''}`}
                   onClick={() => onSelectRectFillMode('solid')}
                 >
                   實心填滿
                 </button>
               </div>
 
-              <button
-                type="button"
-                className={`square-lock-btn ${lockSquare ? 'selected' : ''}`}
-                onClick={onToggleLockSquare}
-                title="鎖定 1:1 正方形比例"
-              >
-                <Maximize2 size={14} />
-                <span>{lockSquare ? '正方形 (1:1)' : '自由長方形'}</span>
-              </button>
+              {tool === 'rect' && (
+                <button
+                  type="button"
+                  className={`square-lock-btn ${lockSquare ? 'selected' : ''}`}
+                  onClick={onToggleLockSquare}
+                  title="鎖定 1:1 正方形比例"
+                >
+                  <Maximize2 size={14} />
+                  <span>{lockSquare ? '正方形 (1:1)' : '自由長方形'}</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {isEditingSelected && (
+            <>
+              <div className="sub-divider" />
+              <div className="sub-group" aria-label="選取物件調整">
+                <button
+                  type="button"
+                  className="square-lock-btn"
+                  onClick={onRotateSelected90}
+                  title="順時針旋轉 90°"
+                >
+                  <RotateCw size={14} />
+                  <span>旋轉 90°</span>
+                </button>
+                {selectedItem.kind === 'arrow' && (
+                  <button
+                    type="button"
+                    className="square-lock-btn"
+                    onClick={onFlipSelectedArrow}
+                    title="反轉箭頭方向"
+                  >
+                    <ArrowLeftRight size={14} />
+                    <span>反轉方向</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="square-lock-btn danger-action"
+                  onClick={onDeleteSelected}
+                  title="刪除選取物件"
+                >
+                  <Trash2 size={14} />
+                  <span>刪除</span>
+                </button>
+              </div>
             </>
           )}
 

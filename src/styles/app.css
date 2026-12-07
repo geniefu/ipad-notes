@@ -333,6 +333,12 @@ body,
   border-color: rgba(37, 99, 235, 0.35);
 }
 
+.square-lock-btn.danger-action:hover {
+  color: var(--danger);
+  border-color: rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.08);
+}
+
 .file-badge {
   margin-left: auto;
   font-size: 12px;
@@ -374,6 +380,10 @@ body,
   overflow: hidden;
   touch-action: none;
   background: var(--bg-canvas);
+}
+
+.cursor-default {
+  cursor: default;
 }
 
 .cursor-grab {
