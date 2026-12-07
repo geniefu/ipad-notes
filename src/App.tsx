@@ -64,6 +64,7 @@ function getDefaultPrefs(): UserPrefs {
 }
 
 const TOOL_SHORTCUT_ORDER: ToolType[] = [
+  'select',
   'pen',
   'highlighter',
   'line',
@@ -71,7 +72,6 @@ const TOOL_SHORTCUT_ORDER: ToolType[] = [
   'rect',
   'laser',
   'eraser',
-  'zoom-box',
   'pan',
 ];
 
@@ -128,7 +128,6 @@ export default function App() {
   const [numPages, setNumPages] = useState<number>(0);
 
   const [tool, setTool] = useState<ToolType>('pen');
-  const [lastDrawTool, setLastDrawTool] = useState<ToolType>('pen');
   const [inkColor, setInkColor] = useState<string>(initialPrefs.inkColor);
   const [highlighterColor, setHighlighterColor] = useState<string>(initialPrefs.highlighterColor);
   const [toolWidths, setToolWidths] = useState<Record<WidthBucket, number>>(initialPrefs.toolWidths);
@@ -285,9 +284,6 @@ export default function App() {
     setTool(nextTool);
     if (nextTool !== 'select') {
       setSelectedId(null);
-    }
-    if (nextTool !== 'zoom-box' && nextTool !== 'pan') {
-      setLastDrawTool(nextTool);
     }
   }, []);
 
@@ -603,7 +599,6 @@ export default function App() {
         onEraseAnnotations={handleEraseAnnotations}
         onPageChange={setPageNumber}
         onOpenFileClick={() => fileInputRef.current?.click()}
-        onZoomBoxComplete={() => setTool(lastDrawTool)}
         onResetZoomRequestRef={resetZoomRef}
       />
 

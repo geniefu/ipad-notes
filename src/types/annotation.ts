@@ -7,8 +7,7 @@ export type ToolType =
   | 'rect'
   | 'laser'
   | 'eraser'
-  | 'pan'
-  | 'zoom-box';
+  | 'pan';
 
 export type RectFillMode = 'outline' | 'translucent' | 'solid';
 

@@ -30,7 +30,6 @@ import {
   MIN_ZOOM,
   type SelectionHandleKind,
   clamp,
-  computeZoomToBox,
   constrainToSquare,
   getSelectionBoxMetrics,
   hitTestAnnotation,
@@ -66,7 +65,6 @@ interface PdfViewportProps {
   onEraseAnnotations: (ids: string[]) => void;
   onPageChange: (nextPage: number) => void;
   onOpenFileClick: () => void;
-  onZoomBoxComplete: () => void;
   onResetZoomRequestRef: React.MutableRefObject<(() => void) | null>;
 }
 
@@ -118,7 +116,6 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   onEraseAnnotations,
   onPageChange,
   onOpenFileClick,
-  onZoomBoxComplete,
   onResetZoomRequestRef,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -163,11 +160,9 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   const drawStateRef = useRef<{
     pointerId: number;
     pointerType: string;
-    mode: 'stroke' | 'shape' | 'eraser' | 'laser' | 'zoom-box';
+    mode: 'stroke' | 'shape' | 'eraser' | 'laser';
     draftItem: AnnotationItem | null;
     renderedPointCount: number;
-    boxStart: NormalizedPoint | null;
-    boxEnd: NormalizedPoint | null;
     eraserPos: NormalizedPoint | null;
     erasedIds: Set<string>;
   } | null>(null);
@@ -384,21 +379,6 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         canvas.width,
         canvas.height
       );
-    }
-
-    if (ds?.mode === 'zoom-box' && ds.boxStart && ds.boxEnd) {
-      const x = Math.min(ds.boxStart.x, ds.boxEnd.x) * canvas.width;
-      const y = Math.min(ds.boxStart.y, ds.boxEnd.y) * canvas.height;
-      const w = Math.abs(ds.boxEnd.x - ds.boxStart.x) * canvas.width;
-      const h = Math.abs(ds.boxEnd.y - ds.boxStart.y) * canvas.height;
-      ctx.save();
-      ctx.fillStyle = 'rgba(37, 99, 235, 0.14)';
-      ctx.strokeStyle = '#2563eb';
-      ctx.lineWidth = Math.max(2, canvas.width * 0.0025);
-      ctx.setLineDash([8, 6]);
-      ctx.fillRect(x, y, w, h);
-      ctx.strokeRect(x, y, w, h);
-      ctx.restore();
     }
 
     if (laserPointsRef.current.length > 0) {
@@ -631,8 +611,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       e.clientX <= pageRect.right &&
       e.clientY >= pageRect.top &&
       e.clientY <= pageRect.bottom &&
-      tool !== 'eraser' &&
-      tool !== 'zoom-box'
+      tool !== 'eraser'
     ) {
       const lpPt = screenToNormalized(e.clientX, e.clientY, pageRect, e.pressure);
       startSolidRectLongPress(e.pointerId, e.clientX, e.clientY, lpPt);
@@ -735,29 +714,11 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         mode: 'laser',
         draftItem: null,
         renderedPointCount: 0,
-        boxStart: null,
-        boxEnd: null,
         eraserPos: null,
         erasedIds: new Set(),
       };
       laserPointsRef.current.push({ x: pt.x, y: pt.y, timestamp: performance.now() });
       startLaserLoop();
-      return;
-    }
-
-    if (tool === 'zoom-box') {
-      drawStateRef.current = {
-        pointerId: e.pointerId,
-        pointerType: e.pointerType,
-        mode: 'zoom-box',
-        draftItem: null,
-        renderedPointCount: 0,
-        boxStart: pt,
-        boxEnd: pt,
-        eraserPos: null,
-        erasedIds: new Set(),
-      };
-      renderLiveOverlay();
       return;
     }
 
@@ -772,8 +733,6 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         mode: 'eraser',
         draftItem: null,
         renderedPointCount: 0,
-        boxStart: null,
-        boxEnd: null,
         eraserPos: pt,
         erasedIds: erasedSet,
       };
@@ -800,8 +759,6 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         mode: 'stroke',
         draftItem: draft,
         renderedPointCount: 0,
-        boxStart: null,
-        boxEnd: null,
         eraserPos: null,
         erasedIds: new Set(),
       };
@@ -836,8 +793,6 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         mode: 'shape',
         draftItem: draft,
         renderedPointCount: 0,
-        boxStart: null,
-        boxEnd: null,
         eraserPos: null,
         erasedIds: new Set(),
       };
@@ -861,8 +816,6 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         mode: 'shape',
         draftItem: draft,
         renderedPointCount: 0,
-        boxStart: null,
-        boxEnd: null,
         eraserPos: null,
         erasedIds: new Set(),
       };
@@ -1004,12 +957,6 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       return;
     }
 
-    if (ds.mode === 'zoom-box') {
-      ds.boxEnd = screenToNormalized(e.clientX, e.clientY, pageRect);
-      scheduleLiveOverlayRender();
-      return;
-    }
-
     if (ds.mode === 'eraser') {
       const pt = screenToNormalized(e.clientX, e.clientY, pageRect);
       ds.eraserPos = pt;
@@ -1130,14 +1077,6 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
         onEraseAnnotations(Array.from(ds.erasedIds));
       }
       setHiddenErasedIds(new Set());
-    } else if (ds.mode === 'zoom-box' && ds.boxStart && ds.boxEnd) {
-      const dx = Math.abs(ds.boxEnd.x - ds.boxStart.x) * basePageSize.width;
-      const dy = Math.abs(ds.boxEnd.y - ds.boxStart.y) * basePageSize.height;
-      if (dx > 16 && dy > 16) {
-        const nextVp = computeZoomToBox(ds.boxStart, ds.boxEnd, basePageSize, containerSize);
-        applyViewportDirect(nextVp, true);
-        onZoomBoxComplete();
-      }
     } else if (ds.draftItem) {
       if (ds.draftItem.kind === 'line' || ds.draftItem.kind === 'arrow' || ds.draftItem.kind === 'rect') {
         const dx = Math.abs(ds.draftItem.end.x - ds.draftItem.start.x) * basePageSize.width;
@@ -1173,7 +1112,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
           </button>
           <div className="empty-hints">
             <span>Apple Pencil 防誤觸</span>
-            <span>雙指 / 框選局部放大</span>
+            <span>雙指縮放・一鍵還原</span>
             <span>直線・箭頭・方框・鐳射筆</span>
           </div>
         </div>
@@ -1186,11 +1125,9 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       ? 'cursor-default'
       : tool === 'pan'
         ? 'cursor-grab'
-        : tool === 'zoom-box'
-          ? 'cursor-zoom-in'
-          : tool === 'eraser'
-            ? 'cursor-eraser'
-            : 'cursor-crosshair';
+        : tool === 'eraser'
+          ? 'cursor-eraser'
+          : 'cursor-crosshair';
 
   return (
     <div

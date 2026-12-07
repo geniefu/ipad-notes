@@ -418,10 +418,6 @@ body,
   cursor: grabbing;
 }
 
-.cursor-zoom-in {
-  cursor: zoom-in;
-}
-
 .cursor-crosshair {
   cursor: crosshair;
 }

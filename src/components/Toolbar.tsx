@@ -16,7 +16,6 @@ import {
   Plus,
   Redo2,
   RotateCw,
-  ScanSearch,
   Sparkles,
   Square,
   Trash2,
@@ -77,7 +76,6 @@ const TOOL_BUTTONS: { id: ToolType; label: string; icon: React.ReactNode }[] = [
   { id: 'rect', label: '方框', icon: <Square size={18} /> },
   { id: 'laser', label: '鐳射筆', icon: <Sparkles size={18} /> },
   { id: 'eraser', label: '橡皮擦', icon: <Eraser size={18} /> },
-  { id: 'zoom-box', label: '框選放大', icon: <ScanSearch size={18} /> },
   { id: 'pan', label: '移動', icon: <Hand size={18} /> },
 ];
 
