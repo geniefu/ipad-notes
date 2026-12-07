@@ -58,6 +58,20 @@ export async function saveDraftAnnotations(
   }
 }
 
+export async function deleteDraftAnnotations(key: string): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore storage errors in private browsing mode
+  }
+}
+
 export async function loadDraftAnnotations(
   key: string
 ): Promise<DocumentAnnotations | null> {

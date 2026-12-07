@@ -15,8 +15,7 @@ import {
 } from './types/annotation';
 import {
   buildDraftKey,
-  loadDraftAnnotations,
-  saveDraftAnnotations,
+  deleteDraftAnnotations,
 } from './utils/draftStorage';
 import { exportAnnotatedPdf, shareOrDownloadPdfBytes } from './utils/pdfExporter';
 import { MAX_ZOOM, MIN_ZOOM, clamp } from './utils/geometry';
@@ -239,13 +238,8 @@ export default function App() {
 
         const key = buildDraftKey(file.name, file.size);
         setDraftKey(key);
-        const savedDraft = await loadDraftAnnotations(key);
-        if (savedDraft && Object.keys(savedDraft).length > 0) {
-          setAnnotations(savedDraft);
-          showToast('已恢復上次暫存的筆記');
-        } else {
-          setAnnotations({});
-        }
+        void deleteDraftAnnotations(key);
+        setAnnotations({});
       } catch (err) {
         console.error(err);
         showToast('無法讀取此 PDF 檔案，請確認檔案未損毀');
@@ -261,15 +255,6 @@ export default function App() {
     }
     e.target.value = '';
   };
-
-  // Auto-save draft annotations to IndexedDB
-  useEffect(() => {
-    if (!draftKey) return;
-    const timer = window.setTimeout(() => {
-      void saveDraftAnnotations(draftKey, annotations);
-    }, 400);
-    return () => window.clearTimeout(timer);
-  }, [draftKey, annotations]);
 
   const commitPageChange = useCallback(
     (page: number, updater: (current: AnnotationItem[]) => AnnotationItem[]) => {
@@ -332,7 +317,7 @@ export default function App() {
   const handleCloseFile = useCallback(() => {
     if (!pdfDoc) return;
     if (draftKey) {
-      void saveDraftAnnotations(draftKey, annotations);
+      void deleteDraftAnnotations(draftKey);
     }
     setPdfDoc((prev) => {
       prev?.destroy();
@@ -349,7 +334,7 @@ export default function App() {
     setToolbarCollapsed(false);
     setViewport({ scale: 1, offsetX: 0, offsetY: 0 });
     showToast('已關閉檔案');
-  }, [pdfDoc, draftKey, annotations, showToast]);
+  }, [pdfDoc, draftKey, showToast]);
 
   const handleSavePdf = useCallback(async () => {
     if (!originalBytes) return;
