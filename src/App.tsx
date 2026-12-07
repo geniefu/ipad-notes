@@ -42,18 +42,26 @@ interface UserPrefs {
 
 const PREFS_STORAGE_KEY = 'ipad-pdf-notes:prefs:v1';
 
-const DEFAULT_PREFS: UserPrefs = {
-  inkColor: '#1e293b',
-  highlighterColor: '#facc15',
-  toolWidths: {
-    pen: STROKE_WIDTH_PRESETS[1].value,
-    highlighter: STROKE_WIDTH_PRESETS[2].value,
-    shape: STROKE_WIDTH_PRESETS[1].value,
-  },
-  rectFillMode: 'outline',
-  lockSquare: false,
-  pencilOnly: true,
-};
+function isPhoneDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent);
+}
+
+function getDefaultPrefs(): UserPrefs {
+  return {
+    inkColor: '#1e293b',
+    highlighterColor: '#facc15',
+    toolWidths: {
+      pen: STROKE_WIDTH_PRESETS[1].value,
+      highlighter: STROKE_WIDTH_PRESETS[2].value,
+      shape: STROKE_WIDTH_PRESETS[1].value,
+    },
+    rectFillMode: 'outline',
+    lockSquare: false,
+    // Phones don't have Apple Pencil, so allow finger drawing by default
+    pencilOnly: !isPhoneDevice(),
+  };
+}
 
 const TOOL_SHORTCUT_ORDER: ToolType[] = [
   'pen',
@@ -74,32 +82,33 @@ function getWidthBucket(tool: ToolType): WidthBucket {
 }
 
 function loadUserPrefs(): UserPrefs {
+  const defaults = getDefaultPrefs();
   try {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
-    if (!raw) return DEFAULT_PREFS;
+    if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<UserPrefs>;
     return {
-      inkColor: typeof parsed.inkColor === 'string' ? parsed.inkColor : DEFAULT_PREFS.inkColor,
+      inkColor: typeof parsed.inkColor === 'string' ? parsed.inkColor : defaults.inkColor,
       highlighterColor:
         typeof parsed.highlighterColor === 'string'
           ? parsed.highlighterColor
-          : DEFAULT_PREFS.highlighterColor,
+          : defaults.highlighterColor,
       toolWidths: {
-        pen: parsed.toolWidths?.pen ?? DEFAULT_PREFS.toolWidths.pen,
-        highlighter: parsed.toolWidths?.highlighter ?? DEFAULT_PREFS.toolWidths.highlighter,
-        shape: parsed.toolWidths?.shape ?? DEFAULT_PREFS.toolWidths.shape,
+        pen: parsed.toolWidths?.pen ?? defaults.toolWidths.pen,
+        highlighter: parsed.toolWidths?.highlighter ?? defaults.toolWidths.highlighter,
+        shape: parsed.toolWidths?.shape ?? defaults.toolWidths.shape,
       },
       rectFillMode:
         parsed.rectFillMode === 'outline' ||
         parsed.rectFillMode === 'translucent' ||
         parsed.rectFillMode === 'solid'
           ? parsed.rectFillMode
-          : DEFAULT_PREFS.rectFillMode,
-      lockSquare: typeof parsed.lockSquare === 'boolean' ? parsed.lockSquare : DEFAULT_PREFS.lockSquare,
-      pencilOnly: typeof parsed.pencilOnly === 'boolean' ? parsed.pencilOnly : DEFAULT_PREFS.pencilOnly,
+          : defaults.rectFillMode,
+      lockSquare: typeof parsed.lockSquare === 'boolean' ? parsed.lockSquare : defaults.lockSquare,
+      pencilOnly: typeof parsed.pencilOnly === 'boolean' ? parsed.pencilOnly : defaults.pencilOnly,
     };
   } catch {
-    return DEFAULT_PREFS;
+    return defaults;
   }
 }
 
