@@ -211,6 +211,13 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
   const laserPointsRef = useRef<LaserPoint[]>([]);
   const laserRafRef = useRef<number | null>(null);
   const liveOverlayRafRef = useRef<number | null>(null);
+  const prevAnnoRenderRef = useRef<{
+    items: AnnotationItem[];
+    pixelW: number;
+    pixelH: number;
+    hadHidden: boolean;
+    imageLoadTick: number;
+  } | null>(null);
 
   // Measure container size responsively whenever the viewport mounts (once pdfDoc is loaded)
   const hasDocument = Boolean(pdfDoc);
@@ -309,26 +316,87 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     }
   }, [pdfDoc]);
 
-  // Re-render committed annotations canvas (excluding items currently hidden mid-erase)
+  // Block iPadOS Safari Scribble / text-selection / rubber-band gestures on the drawing stage
+  // so the OS never fires unexpected `pointercancel` mid-stroke.
+  useEffect(() => {
+    if (!hasDocument) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const preventNativeTouch = (e: TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('button, input, form, .page-nav-pill, .zoom-reset-fab, .thumbs-backdrop')) {
+        return;
+      }
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    el.addEventListener('touchstart', preventNativeTouch, { passive: false });
+    el.addEventListener('touchmove', preventNativeTouch, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', preventNativeTouch);
+      el.removeEventListener('touchmove', preventNativeTouch);
+    };
+  }, [hasDocument]);
+
+  // Re-render committed annotations canvas with O(1) incremental append for silky-smooth writing
   useEffect(() => {
     const canvas = annoCanvasRef.current;
     if (!canvas) return;
     const { width: pixelW, height: pixelH } = computeLayerPixelSize(basePageSize, settledScale);
+    const hasHidden = hiddenErasedIds.size > 0 || draggingItemId !== null;
+    const prev = prevAnnoRenderRef.current;
+
+    const canAppendOnly =
+      !hasHidden &&
+      prev !== null &&
+      !prev.hadHidden &&
+      prev.pixelW === pixelW &&
+      prev.pixelH === pixelH &&
+      prev.imageLoadTick === imageLoadTick &&
+      canvas.width === pixelW &&
+      canvas.height === pixelH &&
+      annotations.length === prev.items.length + 1 &&
+      prev.items.every((item, idx) => item === annotations[idx]);
+
+    if (canAppendOnly) {
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const newest = annotations[annotations.length - 1];
+        drawAnnotation(ctx, newest, pixelW, pixelH, () => {
+          setImageLoadTick((n) => n + 1);
+        });
+        prevAnnoRenderRef.current = {
+          items: annotations,
+          pixelW,
+          pixelH,
+          hadHidden: false,
+          imageLoadTick,
+        };
+        return;
+      }
+    }
 
     canvas.width = pixelW;
     canvas.height = pixelH;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const visibleItems =
-      hiddenErasedIds.size > 0 || draggingItemId !== null
-        ? annotations.filter(
-            (item) => !hiddenErasedIds.has(item.id) && item.id !== draggingItemId
-          )
-        : annotations;
+    const visibleItems = hasHidden
+      ? annotations.filter(
+          (item) => !hiddenErasedIds.has(item.id) && item.id !== draggingItemId
+        )
+      : annotations;
     drawAllAnnotations(ctx, visibleItems, pixelW, pixelH, () => {
       setImageLoadTick((n) => n + 1);
     });
+    prevAnnoRenderRef.current = {
+      items: annotations,
+      pixelW,
+      pixelH,
+      hadHidden: hasHidden,
+      imageLoadTick,
+    };
   }, [annotations, basePageSize, settledScale, hiddenErasedIds, draggingItemId, imageLoadTick]);
 
   // Match live overlay canvas resolution identically to annoCanvas so handles align pixel-perfectly
@@ -591,11 +659,15 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       // iPadOS Safari may reject pointer capture on transient palm/system touches
     }
 
-    // Apple Pencil always has highest priority: clear stale palm/touch gestures
+    // Apple Pencil always has highest priority: flush any dangling stroke & clear stale palm touches
     if (e.pointerType === 'pen') {
       activeTouchesRef.current.clear();
       pinchStateRef.current = null;
       panStateRef.current = null;
+      if (drawStateRef.current?.draftItem && drawStateRef.current.pointerId !== e.pointerId) {
+        onAddAnnotation(drawStateRef.current.draftItem);
+        drawStateRef.current = null;
+      }
     }
 
     // While actively writing with Apple Pencil, completely ignore resting palm touches
@@ -1002,12 +1074,14 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
     const pageRect = getPageRect();
     if (!pageRect) return;
 
-    // Use coalesced events when available for silky-smooth 120Hz Apple Pencil curves
+    // Use coalesced events when available, filtering out occasional Safari (0, 0) glitches
     const nativeEv = e.nativeEvent as PointerEvent;
-    const events: PointerEvent[] =
-      typeof nativeEv.getCoalescedEvents === 'function' && nativeEv.getCoalescedEvents().length > 0
-        ? nativeEv.getCoalescedEvents()
-        : [nativeEv];
+    const rawCoalesced =
+      typeof nativeEv.getCoalescedEvents === 'function' ? nativeEv.getCoalescedEvents() : [];
+    const validCoalesced = rawCoalesced.filter(
+      (ev) => !(ev.clientX === 0 && ev.clientY === 0 && (nativeEv.clientX !== 0 || nativeEv.clientY !== 0))
+    );
+    const events: PointerEvent[] = validCoalesced.length > 0 ? validCoalesced : [nativeEv];
 
     if (ds.mode === 'snip') {
       ds.snipEnd = screenToNormalized(e.clientX, e.clientY, pageRect);
