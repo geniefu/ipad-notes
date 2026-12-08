@@ -274,6 +274,16 @@ describe('pdfExporter', () => {
           end: { x: 0.5, y: 0.4 },
         },
         {
+          id: 'l2-dashed',
+          kind: 'line',
+          color: '#2563eb',
+          width: 0.004,
+          opacity: 1,
+          dashed: true,
+          start: { x: 0.1, y: 0.45 },
+          end: { x: 0.5, y: 0.45 },
+        },
+        {
           id: 'a1',
           kind: 'arrow',
           color: '#2563eb',

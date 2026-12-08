@@ -3,6 +3,7 @@ export type ToolType =
   | 'pen'
   | 'highlighter'
   | 'line'
+  | 'dashed-line'
   | 'arrow'
   | 'rect'
   | 'snip'
@@ -37,6 +38,7 @@ export interface LineAnnotation {
   color: string;
   width: number;
   opacity: number;
+  dashed?: boolean;
   start: NormalizedPoint;
   end: NormalizedPoint;
 }

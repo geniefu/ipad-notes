@@ -108,7 +108,7 @@ const TOOL_SHORTCUT_ORDER: ToolType[] = [
 
 function getWidthBucket(tool: ToolType): WidthBucket {
   if (tool === 'highlighter') return 'highlighter';
-  if (tool === 'line' || tool === 'arrow' || tool === 'rect') return 'shape';
+  if (tool === 'line' || tool === 'dashed-line' || tool === 'arrow' || tool === 'rect') return 'shape';
   return 'pen';
 }
 

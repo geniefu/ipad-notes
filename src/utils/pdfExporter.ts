@@ -500,6 +500,7 @@ async function drawItemOnPdfPage(
         color,
         opacity: item.opacity,
         lineCap: LineCapStyle.Round,
+        ...(item.dashed ? { dashArray: [thickness * 3.2, thickness * 2.4] } : {}),
       });
       return;
     }

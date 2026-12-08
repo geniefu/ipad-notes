@@ -85,6 +85,16 @@ const SHAPE_TOOLS: { id: ToolType; label: string; desc: string; icon: React.Reac
     desc: '繪製精準直線',
     icon: <Minus size={17} style={{ transform: 'rotate(-45deg)' }} />,
   },
+  {
+    id: 'dashed-line',
+    label: '虛直線',
+    desc: '繪製輔助線或對稱軸',
+    icon: (
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeDasharray="4 4">
+        <line x1="4" y1="20" x2="20" y2="4" />
+      </svg>
+    ),
+  },
   { id: 'arrow', label: '箭頭', desc: '標示重點方向', icon: <ArrowUpRight size={17} /> },
   { id: 'rect', label: '方框', desc: '框線・半透明・實心遮答案', icon: <Square size={17} /> },
 ];
@@ -194,6 +204,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       tool === 'pen' ||
       tool === 'highlighter' ||
       tool === 'line' ||
+      tool === 'dashed-line' ||
       tool === 'arrow' ||
       tool === 'rect');
 

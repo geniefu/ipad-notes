@@ -927,13 +927,14 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
       return;
     }
 
-    if (tool === 'line' || tool === 'arrow') {
+    if (tool === 'line' || tool === 'dashed-line' || tool === 'arrow') {
       const draft: LineAnnotation = {
         id: makeId(),
-        kind: tool,
+        kind: tool === 'arrow' ? 'arrow' : 'line',
         color,
         width: strokeWidth,
         opacity: 1,
+        ...(tool === 'dashed-line' ? { dashed: true } : {}),
         start: pt,
         end: pt,
       };
@@ -1334,7 +1335,7 @@ export const PdfViewport: React.FC<PdfViewportProps> = ({
           </div>
           <div className="empty-title-row">
             <h1>極簡 PDF 筆記</h1>
-            <span className="app-version-tag">1.0.1</span>
+            <span className="app-version-tag">1.0.2</span>
           </div>
           <p>專為 iPad 與 Apple Pencil 設計。開啟本機 PDF 或單張／多張圖片即可畫記、局部放大並合併存成 PDF，檔案全程不離機。</p>
           <div className="empty-actions">

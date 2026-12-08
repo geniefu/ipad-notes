@@ -223,6 +223,9 @@ function drawLineOrArrow(
   ctx.lineWidth = lineW;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+  if (item.dashed) {
+    ctx.setLineDash([lineW * 3.2, lineW * 2.4]);
+  }
 
   const angle = Math.atan2(y2 - y1, x2 - x1);
   const headLen = Math.max(12, lineW * 4.2);
